@@ -72,6 +72,8 @@
   <section style="grid-column: 1 / -1">
     <h2>Ops &amp; Atlas registry</h2>
     <div id="opsSummary" class="muted">…</div>
+    <canvas id="moire" width="1280" height="280" style="width:100%;height:280px;display:block;background:#070b12;border:1px solid var(--border);border-radius:6px;margin-top:8px;cursor:crosshair"></canvas>
+    <div id="moireReadout" class="muted" style="font-size:11px;margin-top:4px">index (amber) vs atlas (cyan) file-count rings — fringes = drift · hover a node</div>
     <div class="row" style="margin-top:8px">
       <select id="opsState" style="max-width:160px"><option value="">all states</option></select>
       <select id="opsFile" style="max-width:180px"><option value="">all registry files</option></select>
@@ -195,6 +197,90 @@ async function loadOpsSummary() {
     fill('opsState', r.by_state); fill('opsFile', r.by_registry_file)
   } catch(e) { $('opsSummary').textContent = 'ops summary unavailable' }
 }
+// --- moiré: index-vs-atlas interference field ---
+// Each entity is a node on a phyllotaxis spiral. Two concentric ring systems
+// per node — atlas file count (cyan) vs index file count (amber). Equal counts
+// produce coincident rings (calm); divergence produces interference fringes.
+let moireEnts = [], moireHover = -1, moireAngle = 0
+const MOIRE_STATE_COLOR = { released:'#5ef0a0', product:'#6db6ff', pipeline:'#b48cff', 'r-d':'#8b98a9', spike:'#8b98a9', archived:'#4a5568' }
+
+async function loadMoire() {
+  try {
+    const r = await fetch('/ops/entities').then(j)
+    moireEnts = (r.entities || [])
+      .filter(e => (e.indexed_files || 0) + (e.atlas_files || 0) > 0)
+      .sort((a,b) => ((b.indexed_files||0)+(b.atlas_files||0)) - ((a.indexed_files||0)+(a.atlas_files||0)))
+      .slice(0, 160)
+  } catch(e) { /* keep last good */ }
+}
+
+function moireDraw() {
+  const cv = $('moire'); if (!cv || !moireEnts.length) return
+  const ctx = cv.getContext('2d'), W = cv.width, H = cv.height
+  ctx.fillStyle = '#070b12'; ctx.fillRect(0,0,W,H)
+  const cx = W/2, cy = H/2, maxR = Math.min(W,H)/2 - 14
+  const maxFiles = Math.max(...moireEnts.map(e => Math.max(e.indexed_files||0, e.atlas_files||0)), 1)
+  const scale = (n) => Math.log1p(n||0) / Math.log1p(maxFiles) * maxR * 0.42 + 6
+  const GOLDEN = 2.399963
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate(moireAngle)
+  moireEnts.forEach((e, i) => {
+    const a = i * GOLDEN, rr = 5.5 * Math.sqrt(i)
+    const x = Math.cos(a)*rr*1.9, y = Math.sin(a)*rr*1.1
+    const rings = 6
+    // atlas rings — cyan
+    ctx.strokeStyle = 'rgba(80,200,220,0.16)'; ctx.lineWidth = 1
+    for (let k = 1; k <= rings; k++) {
+      const rad = scale(e.atlas_files) * (k / rings) * (1 + 0.02*Math.sin(moireAngle*3 + i))
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI*2); ctx.stroke()
+    }
+    // index rings — amber, slightly different spacing → moiré where counts differ
+    ctx.strokeStyle = 'rgba(255,190,90,0.16)'
+    for (let k = 1; k <= rings; k++) {
+      const rad = scale(e.indexed_files) * (k / rings) * (1 - 0.02*Math.sin(moireAngle*3 + i))
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI*2); ctx.stroke()
+    }
+    // node dot, colored by state; drifted entities get a red rim
+    const col = MOIRE_STATE_COLOR[e.state] || '#8b98a9'
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI*2); ctx.fill()
+    if (e.drift_pct != null && Math.abs(e.drift_pct) > 3) {
+      ctx.strokeStyle = e.drift_pct > 0 ? 'rgba(255,120,90,0.8)' : 'rgba(255,90,140,0.8)'
+      ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI*2); ctx.stroke()
+    }
+    e._x = x; e._y = y
+  })
+  ctx.restore()
+  // hover highlight + readout (screen space, unrotated approx)
+  if (moireHover >= 0 && moireEnts[moireHover]) {
+    const e = moireEnts[moireHover]
+    ctx.save(); ctx.translate(cx, cy)
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4
+    ctx.beginPath(); ctx.arc(e._x, e._y, 8, 0, Math.PI*2); ctx.stroke()
+    ctx.restore()
+    $('moireReadout').innerHTML =
+      `<b>${e.name||e.id}</b> · ${e.id} · ${e.state||'?'} — indexed <b>${(e.indexed_files||0).toLocaleString()}</b> vs atlas <b>${(e.atlas_files||0).toLocaleString()}</b>` +
+      (e.drift_pct != null ? ` · drift <b style="color:${Math.abs(e.drift_pct)>3?'var(--bad)':'var(--ok)'}">${e.drift_pct>0?'+':''}${e.drift_pct}%</b>` : ' · no atlas row')
+  }
+  moireAngle += 0.0016
+  requestAnimationFrame(moireDraw)
+}
+
+$('moire').addEventListener('mousemove', (ev) => {
+  const r = $('moire').getBoundingClientRect()
+  const mx = (ev.clientX - r.left) * ($('moire').width / r.width)
+  const my = (ev.clientY - r.top) * ($('moire').height / r.height)
+  const cx = $('moire').width/2, cy = $('moire').height/2
+  // un-rotate hover point approximately (angle is tiny; ignore rotation)
+  let best = -1, bd = 14*14
+  moireEnts.forEach((e, i) => {
+    if (e._x == null) return
+    const dx = e._x + cx - mx, dy = e._y + cy - my, d = dx*dx + dy*dy
+    if (d < bd) { bd = d; best = i }
+  })
+  moireHover = best
+})
+$('moire').addEventListener('mouseleave', () => { moireHover = -1; $('moireReadout').textContent = 'index (amber) vs atlas (cyan) file-count rings — fringes = drift · hover a node' })
+loadMoire(); setInterval(loadMoire, 60000); requestAnimationFrame(moireDraw)
+
 async function loadOpsEntities() {
   const params = new URLSearchParams()
   if ($('opsState').value) params.set('state', $('opsState').value)
