@@ -423,10 +423,15 @@ export function entityIndexCounts(): Map<string, number> {
 // including files claimed by nested child entities and duplicate-path
 // siblings. To reconcile 1:1 we count by path prefix, not entity_id.
 const _prefixCount = db.prepare(`SELECT COUNT(*) n FROM estate_files WHERE path LIKE ? ESCAPE '!'`)
+const _prefixCountCache = new Map<string, { n: number; at: number }>()
 export function filesUnderPath(dirPath: string): number {
   const prefix = (dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\')
     .replace(/[!%_]/g, (c) => '!' + c) + '%'
-  return (_prefixCount.get(prefix) as any).n
+  const hit = _prefixCountCache.get(prefix)
+  if (hit && Date.now() - hit.at < 60_000) return hit.n
+  const n = (_prefixCount.get(prefix) as any).n
+  _prefixCountCache.set(prefix, { n, at: Date.now() })
+  return n
 }
 
 const _prefixMaxMtime = db.prepare(`SELECT MAX(mtime_ms) n FROM estate_files WHERE path LIKE ? ESCAPE '!'`)

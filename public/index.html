@@ -261,7 +261,8 @@ async function loadMoire() {
 }
 
 function moireDraw() {
-  const cv = $('moire'); if (!cv || !moireEnts.length) return
+  requestAnimationFrame(moireDraw) // keep the loop alive even before data lands
+  const cv = $('moire'); if (!cv || !moireEnts.length) { if (cv) { const c2=cv.getContext('2d'); c2.fillStyle='#070b12'; c2.fillRect(0,0,cv.width,cv.height) } return }
   const ctx = cv.getContext('2d'), W = cv.width, H = cv.height
   ctx.fillStyle = '#070b12'; ctx.fillRect(0,0,W,H)
   const cx = W/2, cy = H/2, maxR = Math.min(W,H)/2 - 14
@@ -307,7 +308,6 @@ function moireDraw() {
       (e.drift_pct != null ? ` · drift <b style="color:${Math.abs(e.drift_pct)>3?'var(--bad)':'var(--ok)'}">${e.drift_pct>0?'+':''}${e.drift_pct}%</b>` : ' · no atlas row')
   }
   moireAngle += 0.0016
-  requestAnimationFrame(moireDraw)
 }
 
 $('moire').addEventListener('mousemove', (ev) => {
