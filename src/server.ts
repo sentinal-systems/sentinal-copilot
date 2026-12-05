@@ -15,7 +15,7 @@ import { db, config } from './db.ts'
 import { loadManifests, tools, getTool, executeTool, setAirgap, restoreAirgap } from './tools.ts'
 import { dispatch } from './dispatch.ts'
 import { ollamaStatus } from './ollama.ts'
-import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath } from './indexer.ts'
+import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath, childrenUnderPath } from './indexer.ts'
 import { startEmbedder, embedderStatus, semanticSearch } from './embedder.ts'
 import { startProactive, proactiveFindings, proactiveStatus } from './proactive.ts'
 
@@ -35,6 +35,46 @@ startProactive()
 
 const startedAt = Date.now()
 let reindexRunning = false
+let _lensCache: { at: number; data: any } | null = null
+
+// Per-entity ops signals for the HUD ops lens: queue rank, doctrine
+// findings (dirty trees, violations), and remote-only GitHub repos.
+async function opsLens() {
+  if (_lensCache && Date.now() - _lensCache.at < 5 * 60_000) return _lensCache.data
+  const opsDir = resolve(root, '..', 'sentinal-ops')
+  const queue = readJsonBom(resolve(opsDir, 'queue.json'), { queue: [] })
+  const status = readJsonBom(resolve(opsDir, 'status', 'status.json'), { findings: [] })
+  const qmap = new Map<string, any>()
+  for (const q of queue.queue || []) if (q.entity && q.state !== 'done') qmap.set(q.entity, q)
+  const fmap = new Map<string, any[]>()
+  for (const f of status.findings || []) {
+    if (!f.entity) continue
+    const list = fmap.get(f.entity) || []
+    list.push({ level: f.level, msg: f.msg, rule: f.rule })
+    fmap.set(f.entity, list)
+  }
+  const LEVEL_RANK: Record<string, number> = { note: 1, warning: 2, violation: 3, error: 3 }
+  const worst = (list: any[]) => list.reduce((m, f) => Math.max(m, LEVEL_RANK[f.level] || 0), 0)
+  const gh = await executeTool('github.repos', {}).then((r: any) => r.result).catch(() => null)
+  const remoteByEntity = new Map<string, number>()
+  for (const r of gh?.repos || []) {
+    if (r.entity_id && !r.local_checkout) remoteByEntity.set(r.entity_id, (remoteByEntity.get(r.entity_id) || 0) + 1)
+  }
+  const entities: Record<string, any> = {}
+  const allIds = new Set([...qmap.keys(), ...fmap.keys(), ...remoteByEntity.keys()])
+  for (const id of allIds) {
+    const fs2 = fmap.get(id) || []
+    entities[id] = {
+      queue: qmap.get(id) ? { rank: qmap.get(id).rank, state: qmap.get(id).state, item: qmap.get(id).item } : null,
+      findings: fs2.slice(0, 5),
+      worst_finding: worst(fs2),
+      remote_repos: remoteByEntity.get(id) || 0,
+    }
+  }
+  const data = { generated_at: new Date().toISOString(), queue_open: queue.queue?.filter((q: any) => q.state !== 'done').length ?? null, entities }
+  _lensCache = { at: Date.now(), data }
+  return data
+}
 
 function readJsonBom(p: string, fb: any) {
   try { return JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) } catch { return fb }
@@ -155,6 +195,7 @@ const server = createServer(async (req: any, res: any) => {
           const idx = filesUnderPath(e.path)
           return {
             id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
+            cluster: e.cluster ?? null, next_gate: e.next_gate ?? null, repos: e.repos || null,
             registry_file: e.registry_file, path: e.path,
             indexed_files: idx, atlas_files: af,
             drift_pct: af ? Math.round(((idx - af) / af) * 100) : null,
@@ -184,8 +225,23 @@ const server = createServer(async (req: any, res: any) => {
       }
     }
 
+    if (req.method === 'GET' && p === '/estate/tree') {
+      const dir = url.searchParams.get('path') || ''
+      const limit = Math.min(Number(url.searchParams.get('limit') || 60), 200)
+      if (!dir) return json(res, 400, { error: 'path required' })
+      try {
+        return json(res, 200, { path: dir, children: childrenUnderPath(dir, limit) })
+      } catch (e) {
+        return json(res, 400, { error: String(e) })
+      }
+    }
+
     if (req.method === 'GET' && p === '/estate/embed-status') {
       return json(res, 200, embedderStatus())
+    }
+
+    if (req.method === 'GET' && p === '/ops/lens') {
+      return json(res, 200, await opsLens())
     }
 
     if (req.method === 'GET' && p === '/ops/proactive') {

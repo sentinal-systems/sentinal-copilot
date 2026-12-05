@@ -73,8 +73,13 @@
     <h2>Ops &amp; Atlas registry</h2>
     <div id="opsSummary" class="muted">…</div>
     <div id="proactiveOut" style="margin-top:6px"></div>
-    <canvas id="moire" width="1280" height="280" style="width:100%;height:280px;display:block;background:#070b12;border:1px solid var(--border);border-radius:6px;margin-top:8px;cursor:crosshair"></canvas>
-    <div id="moireReadout" class="muted" style="font-size:11px;margin-top:4px">treemap — tile size ≈ log(files) · fill = registry state · border = index-vs-atlas drift · hover a tile</div>
+    <div class="row" style="margin-top:8px">
+      <button id="tmModeStorage" onclick="tmSetMode('storage')" style="border-color:var(--acc,#6db6ff)">storage lens</button>
+      <button id="tmModeOps" onclick="tmSetMode('ops')">ops lens</button>
+    </div>
+    <canvas id="moire" width="1280" height="300" style="width:100%;height:300px;display:block;background:#070b12;border:1px solid var(--border);border-radius:6px;margin-top:8px;cursor:crosshair"></canvas>
+    <div id="tmBread" class="muted" style="font-size:11px;margin-top:4px"></div>
+    <div id="moireReadout" class="muted" style="font-size:11px;margin-top:2px">treemap — click a tile to descend · fill = state · border = drift · hover for detail</div>
     <div class="muted" style="font-size:10px;margin-top:2px">
       state:
       <span style="color:#5ef0a0">■</span> released
@@ -87,6 +92,14 @@
       <span style="color:#d8a13c">■</span> index ahead
       <span style="color:#d84f5f">■</span> index behind
       <span style="color:#5a6478">■</span> no atlas row
+      &nbsp;·&nbsp; ops fill:
+      <span style="color:#59d0c0">■</span> product
+      <span style="color:#b48cff">■</span> pipeline
+      <span style="color:#6f9fff">■</span> r&amp;d
+      <span style="color:#f0a35e">■</span> infra
+      <span style="color:#e0708a">■</span> private-r&amp;d
+      <span style="color:#4a5568">■</span> archived
+      &nbsp;·&nbsp; ops border = findings severity (amber note → red violation)
     </div>
     <div class="row" style="margin-top:8px">
       <select id="opsState" style="max-width:160px"><option value="">all states</option></select>
@@ -256,25 +269,24 @@ async function loadOpsSummary() {
     fill('opsState', r.by_state); fill('opsFile', r.by_registry_file)
   } catch(e) { $('opsSummary').textContent = 'ops summary unavailable' }
 }
-// --- estate treemap: labeled index-vs-atlas drift field ---
-// Tile area ~ log(file count). Fill = registry state, border = drift
-// (green <=3%, amber index-ahead, red index-behind, gray no atlas row).
-// Labels inside tiles that are big enough; hover reads any tile.
-let moireEnts = [], moireHover = -1
+// --- estate treemap: drill-down index-vs-atlas drift field ---
+// Level 0 = registry entities (state fill, drift border, atlas counts).
+// Click a tile to descend into its subdirectories (/estate/tree), breadcrumb
+// to ascend. '(root)' buckets and leaves are selectable, not expandable.
+let tmItems = [], tmHover = -1, tmSel = -1, tmStack = [], tmMode = 'storage', tmLens = null
 const MOIRE_STATE_COLOR = { released:'#5ef0a0', product:'#6db6ff', pipeline:'#b48cff', 'r-d':'#8b98a9', spike:'#8b98a9', archived:'#4a5568' }
-const MOIRE_DEFAULT = 'treemap — tile size ≈ log(files) · fill = registry state · border = index-vs-atlas drift · hover a tile'
-const fmtK = (n) => n==null ? '—' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n)
+const LANE_COLOR = { product:'#59d0c0', pipeline:'#b48cff', 'r-d':'#6f9fff', infra:'#f0a35e', 'private-rd':'#e0708a', archived:'#4a5568' }
+const TM_DEFAULT = 'treemap — click to descend · storage: fill=state, border=drift · ops: fill=lane, border=health · hover for detail'
 
-async function loadMoire() {
-  try {
-    const r = await fetch('/ops/entities').then(j)
-    moireEnts = (r.entities || [])
-      .filter(e => (e.indexed_files || 0) + (e.atlas_files || 0) > 0)
-      .map(e => ({ ...e, _v: Math.log1p(Math.max(e.indexed_files||0, e.atlas_files||0, 1)) }))
-      .sort((a,b) => b._v - a._v)
-  } catch(e) { /* keep last good */ }
-  moireDraw()
+function tmSetMode(m) {
+  tmMode = m
+  $('tmModeStorage').style.borderColor = m === 'storage' ? 'var(--acc,#6db6ff)' : ''
+  $('tmModeOps').style.borderColor = m === 'ops' ? 'var(--acc,#6db6ff)' : ''
+  tmLoadLevel()
 }
+window.tmSetMode = tmSetMode
+const fmtK = (n) => n==null ? '—' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n)
+const fmtB = (n) => n==null ? '' : n>=1e9 ? (n/1e9).toFixed(1)+'GB' : n>=1e6 ? (n/1e6).toFixed(1)+'MB' : n>=1e3 ? (n/1e3).toFixed(0)+'KB' : n+'B'
 
 function tmLayout(items, x, y, w, h) {
   if (!items.length || w < 3 || h < 3) return
@@ -292,61 +304,159 @@ function tmLayout(items, x, y, w, h) {
   else { const lh = h * lv; tmLayout(left,x,y,w,lh); tmLayout(right,x,y+lh,w,h-lh) }
 }
 
-function driftColor(e) {
-  if (e.drift_pct == null) return '#5a6478'
-  const d = e.drift_pct
-  if (Math.abs(d) <= 3) return '#3d9970'
-  return d > 0 ? '#d8a13c' : '#d84f5f'
+async function tmLoadLevel() {
+  const top = tmStack.length === 0
+  try {
+    if (top) {
+      // entities first — render immediately; lens lands whenever it lands
+      // (first /ops/lens call can take ~30s: it scans local git remotes)
+      const r = await fetch('/ops/entities').then(j)
+      const le = tmLens?.entities || {}
+      tmItems = (r.entities || [])
+        .filter(e => (e.indexed_files || 0) + (e.atlas_files || 0) > 0)
+        .map(e => ({
+          label: e.id, sub: e.name, count: e.indexed_files, atlas: e.atlas_files,
+          bytes: null, drift: e.drift_pct, state: e.state, lane: e.lane,
+          cluster: e.cluster, next_gate: e.next_gate, repos: e.repos, lens: le[e.id] || null,
+          entity: e,
+          path: e.path, expandable: true, _v: Math.log1p(Math.max(e.indexed_files||0, e.atlas_files||0, 1)),
+        }))
+        .sort((a,b) => b._v - a._v)
+      tmHover = tmSel = -1
+      tmDraw()
+      fetch('/ops/lens').then(j => {
+        tmLens = j
+        const le2 = j.entities || {}
+        for (const t of tmItems) if (t.entity) t.lens = le2[t.label] || null
+        tmDraw()
+      }).catch(() => {})
+      return
+    } else {
+      const cur = tmStack[tmStack.length-1]
+      const r = await fetch('/estate/tree?path=' + encodeURIComponent(cur.path)).then(j)
+      tmItems = (r.children || []).map(c => ({
+        label: c.name, sub: cur.label, count: c.n, atlas: null, bytes: c.bytes,
+        drift: null, state: null, path: c.name === '(root)' ? null : cur.path + String.fromCharCode(92) + c.name,
+        expandable: c.name !== '(root)', _v: Math.log1p(Math.max(c.n, 1)),
+      })).sort((a,b) => b._v - a._v)
+    }
+  } catch(e) { tmItems = [] }
+  tmHover = tmSel = -1
+  tmDraw()
 }
 
-function moireDraw() {
+function tmCrumb() {
+  const esc = (s) => escapeHtml(s)
+  const parts = ['<a href="#" onclick="tmGoto(-1);return false" style="color:var(--acc,#6db6ff)">estate</a>']
+  tmStack.forEach((s, i) => {
+    parts.push('<span class="muted">▸</span>')
+    const isLast = i === tmStack.length - 1
+    parts.push(isLast
+      ? `<b>${esc(s.label)}</b>`
+      : `<a href="#" onclick="tmGoto(${i});return false" style="color:var(--acc,#6db6ff)">${esc(s.label)}</a>`)
+  })
+  $('tmBread').innerHTML = parts.join(' ')
+}
+const escapeHtml = (s) => String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+
+function tmGoto(i) {
+  if (i < 0) { tmStack = []; tmLoadLevel(); return }
+  tmStack = tmStack.slice(0, i + 1)
+  tmLoadLevel()
+}
+window.tmGoto = tmGoto
+
+function tmDraw() {
   const cv = $('moire'); if (!cv) return
   const ctx = cv.getContext('2d'), W = cv.width, H = cv.height
   ctx.fillStyle = '#070b12'; ctx.fillRect(0,0,W,H)
-  if (!moireEnts.length) {
+  tmCrumb()
+  if (!tmItems.length) {
     ctx.fillStyle = '#3a4354'; ctx.font = '12px monospace'
-    ctx.fillText('loading entity data…', 16, 24)
-    $('moireReadout').textContent = MOIRE_DEFAULT
+    ctx.fillText('loading…', 16, 24)
+    $('moireReadout').textContent = TM_DEFAULT
     return
   }
-  tmLayout(moireEnts, 4, 4, W-8, H-8)
-  for (const e of moireEnts) {
-    const r = e._r; if (!r) continue
-    const base = MOIRE_STATE_COLOR[e.state] || '#8b98a9'
-    ctx.fillStyle = base + '2e' // ~18% alpha
+  tmLayout(tmItems, 4, 4, W-8, H-8)
+  for (const t of tmItems) {
+    const r = t._r; if (!r) continue
+    const isEnt = tmStack.length === 0
+    const opsMode = isEnt && tmMode === 'ops'
+    let bc = '#3a4a6a'
+    if (isEnt && opsMode) {
+      ctx.fillStyle = (LANE_COLOR[t.lane] || '#8b98a9') + '55'
+      const w = t.lens?.worst_finding || 0
+      bc = w >= 3 ? '#d84f5f' : w === 2 ? '#e08a3c' : w === 1 ? '#d8a13c' : (LANE_COLOR[t.lane] || '#8b98a9')
+    } else {
+      ctx.fillStyle = isEnt ? (MOIRE_STATE_COLOR[t.state] || '#8b98a9') + '2e' : '#26314acc'
+      if (isEnt && t.drift != null) {
+        const d = t.drift
+        bc = Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? '#d8a13c' : '#d84f5f'
+      }
+    }
     ctx.fillRect(r.x, r.y, r.w, r.h)
-    ctx.strokeStyle = driftColor(e); ctx.lineWidth = e === moireEnts[moireHover] ? 2.5 : 1.2
+    ctx.strokeStyle = bc; ctx.lineWidth = (t === tmItems[tmHover] || t === tmItems[tmSel]) ? 2.5 : 1.1
     ctx.strokeRect(r.x+0.5, r.y+0.5, r.w-1, r.h-1)
+    // ops badges: queue rank, remote repos, finding count
+    if (opsMode && t.lens && r.w > 34 && r.h > 26) {
+      ctx.font = '8px monospace'; ctx.textAlign = 'left'
+      let bx = r.x + 4, by = r.y + r.h - 4
+      const badges = []
+      if (t.lens.queue?.rank != null) badges.push(`Q${t.lens.queue.rank}`)
+      if (t.lens.remote_repos) badges.push(`GH${t.lens.remote_repos}`)
+      if (t.lens.findings?.length) badges.push(`!${t.lens.findings.length}`)
+      for (const b of badges) {
+        const wpx = ctx.measureText(b).width + 4
+        ctx.fillStyle = '#0b1220cc'; ctx.fillRect(bx, by - 8, wpx, 9)
+        ctx.fillStyle = bc === '#2c3a55' ? '#8b98a9' : bc
+        ctx.fillText(b, bx + 2, by)
+        bx += wpx + 2
+      }
+    }
     const narrow = r.w <= 74 && r.h > 90 && r.w > 22
     if ((r.w > 74 && r.h > 30) || narrow) {
       ctx.fillStyle = '#e8eef7'
-      const id = e.id.length > 16 ? e.id.slice(0,15)+'…' : e.id
+      const label = t.label.length > 16 ? t.label.slice(0,15)+'…' : t.label
+      const meta = opsMode ? `${t.state||'?'}·${t.lane||'?'} · ${fmtK(t.count)}` : isEnt ? `${fmtK(t.count)} idx · ${fmtK(t.atlas)} atlas` : `${fmtK(t.count)} files${t.bytes? ' · '+fmtB(t.bytes):''}`
+      const dr = isEnt && !opsMode && t.drift != null && Math.abs(t.drift) > 3 ? ` · ${t.drift>0?'+':''}${t.drift}%` : ''
       if (narrow) {
-        // tall strip — run the label vertically up the tile
         ctx.save(); ctx.translate(r.x + r.w/2, r.y + r.h - 6); ctx.rotate(-Math.PI/2)
         ctx.font = '600 10px monospace'; ctx.textAlign = 'left'
-        ctx.fillText(id, 0, 0)
+        ctx.fillText(label, 0, 0)
         ctx.fillStyle = '#9fb0c8'; ctx.font = '9px monospace'
-        ctx.fillText(`${fmtK(e.indexed_files)} idx · ${fmtK(e.atlas_files)} atlas`, 0, 11)
-        if (e.drift_pct != null && Math.abs(e.drift_pct) > 3) { ctx.fillStyle = driftColor(e); ctx.fillText((e.drift_pct>0?'+':'')+e.drift_pct+'%', 0, 22) }
+        ctx.fillText(meta + dr, 0, 11)
         ctx.restore()
       } else {
         ctx.font = '600 10px monospace'; ctx.textAlign = 'left'
-        ctx.fillText(id, r.x+5, r.y+13)
+        ctx.fillText(label, r.x+5, r.y+13)
         ctx.fillStyle = '#9fb0c8'; ctx.font = '9px monospace'
-        ctx.fillText(`${fmtK(e.indexed_files)} idx · ${fmtK(e.atlas_files)} atlas`, r.x+5, r.y+24)
-        if (e.drift_pct != null && Math.abs(e.drift_pct) > 3) {
-          ctx.fillStyle = driftColor(e)
-          ctx.fillText((e.drift_pct>0?'+':'')+e.drift_pct+'%', r.x+5, r.y+34)
-        }
+        ctx.fillText(meta + dr, r.x+5, r.y+24)
       }
     }
+    if (t.expandable) { // corner tick = drillable
+      ctx.fillStyle = '#6db6ff'
+      ctx.fillRect(r.x + r.w - 7, r.y + 2, 4, 4)
+    }
   }
-  const e = moireHover >= 0 ? moireEnts[moireHover] : null
-  $('moireReadout').innerHTML = e ?
-    `<b>${e.name||e.id}</b> · ${e.id} · ${e.state||'?'} — indexed <b>${(e.indexed_files||0).toLocaleString()}</b> vs atlas <b>${(e.atlas_files||0).toLocaleString()}</b>` +
-    (e.drift_pct != null ? ` · drift <b style="color:${Math.abs(e.drift_pct)>3?'var(--bad)':'var(--ok)'}">${e.drift_pct>0?'+':''}${e.drift_pct}%</b>` : ' · no atlas row')
-    : MOIRE_DEFAULT
+  const t = tmHover >= 0 ? tmItems[tmHover] : (tmSel >= 0 ? tmItems[tmSel] : null)
+  if (!t) { $('moireReadout').innerHTML = TM_DEFAULT; return }
+  let html = `<b>${escapeHtml(t.label)}</b>${t.sub ? ' · ' + escapeHtml(t.sub) : ''}`
+  if (tmStack.length === 0 && tmMode === 'ops') {
+    const L = t.lens || {}
+    const repoNames = t.repos ? Object.values(t.repos).filter(Boolean).join(', ') : ''
+    html += ` · <b>${t.state||'?'}</b>/${t.lane||'?'}${t.cluster ? ' · ' + t.cluster : ''} · ${'★'.repeat(t.entity?.maturity || t.maturity || 0) || '—'}`
+    if (t.next_gate) html += `<br><span class="muted">next: ${escapeHtml(String(t.next_gate).slice(0, 110))}</span>`
+    if (L.queue) html += `<br><span class="muted">queue #${L.queue.rank}: ${escapeHtml(String(L.queue.item||'').slice(0, 90))}</span>`
+    for (const f of (L.findings || []).slice(0, 3)) html += `<br><span class="muted">⚠ ${escapeHtml(String(f.msg||'').slice(0, 90))}</span>`
+    if (L.remote_repos) html += `<br><span class="muted">${L.remote_repos} remote-only github repo(s)${repoNames ? ' · ' + escapeHtml(repoNames) : ''}</span>`
+    html += `<br><span class="muted">${(t.count||0).toLocaleString()} files · drift ${t.drift != null ? (t.drift>0?'+':'')+t.drift+'%' : 'n/a'}</span>`
+  } else if (tmStack.length === 0) {
+    html += ` · ${t.state||'?'} — indexed <b>${(t.count||0).toLocaleString()}</b> vs atlas <b>${(t.atlas||0).toLocaleString()}</b>` +
+      (t.drift != null ? ` · drift <b style="color:${Math.abs(t.drift)>3?'var(--bad)':'var(--ok)'}">${t.drift>0?'+':''}${t.drift}%</b>` : ' · no atlas row')
+  } else {
+    html += ` · <b>${(t.count||0).toLocaleString()}</b> files${t.bytes? ' · '+fmtB(t.bytes):''} — click to descend`
+  }
+  $('moireReadout').innerHTML = html
 }
 
 $('moire').addEventListener('mousemove', (ev) => {
@@ -354,11 +464,25 @@ $('moire').addEventListener('mousemove', (ev) => {
   const mx = (ev.clientX - r.left) * ($('moire').width / r.width)
   const my = (ev.clientY - r.top) * ($('moire').height / r.height)
   let hit = -1
-  moireEnts.forEach((e, i) => { const t = e._r; if (t && mx >= t.x && mx <= t.x+t.w && my >= t.y && my <= t.y+t.h) hit = i })
-  if (hit !== moireHover) { moireHover = hit; moireDraw() }
+  tmItems.forEach((t, i) => { const b = t._r; if (b && mx >= b.x && mx <= b.x+b.w && my >= b.y && my <= b.y+b.h) hit = i })
+  if (hit !== tmHover) { tmHover = hit; tmDraw() }
 })
-$('moire').addEventListener('mouseleave', () => { if (moireHover !== -1) { moireHover = -1; moireDraw() } })
-loadMoire(); setInterval(loadMoire, 60000)
+$('moire').addEventListener('mouseleave', () => { if (tmHover !== -1) { tmHover = -1; tmDraw() } })
+$('moire').addEventListener('click', (ev) => {
+  const r = $('moire').getBoundingClientRect()
+  const mx = (ev.clientX - r.left) * ($('moire').width / r.width)
+  const my = (ev.clientY - r.top) * ($('moire').height / r.height)
+  const t = tmItems.find(t => { const b = t._r; return b && mx >= b.x && mx <= b.x+b.w && my >= b.y && my <= b.y+b.h })
+  if (!t) return
+  if (t.expandable && t.path) {
+    tmStack.push({ label: t.label, path: t.path })
+    tmLoadLevel()
+  } else {
+    tmSel = tmItems.indexOf(t); tmDraw()
+  }
+})
+tmLoadLevel()
+setInterval(() => { if (tmStack.length === 0) tmLoadLevel() }, 60000)
 
 async function loadProactive() {
   try {

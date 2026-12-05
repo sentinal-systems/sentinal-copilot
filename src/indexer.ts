@@ -279,6 +279,7 @@ export function lastReindex(): IndexStats | null {
 export interface EntityPath {
   id: string; name: string; path: string
   state?: string; lane?: string; maturity?: number; summary?: string; registry_file?: string
+  cluster?: string | null; next_gate?: string; repos?: Record<string, string | null>
   atlas_files?: number; atlas_bytes?: number; atlas_newest?: string
 }
 
@@ -308,6 +309,7 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
             id: e.id, name: e.name || e.id,
             path: String(e.local_path).replace(/\//g, '\\').replace(/[\\/]+$/, ''),
             state: e.state, lane: e.lane, maturity: e.maturity, summary: e.summary,
+            cluster: e.cluster ?? null, next_gate: e.next_gate, repos: e.repos || null,
             registry_file: f,
             atlas_files: at?.files, atlas_bytes: at?.bytes, atlas_newest: at?.newest_utc,
           })
@@ -460,6 +462,20 @@ export function newestFilesUnderPath(dirPath: string, n = 3) {
   const prefix = (dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\')
     .replace(/[!%_]/g, (c) => '!' + c) + '%'
   return _prefixNewest.all(prefix, n) as { path: string; mtime_ms: number; size_bytes: number }[]
+}
+
+// Immediate-child breakdown of a directory: groups indexed files by their
+// first path segment under dirPath. '(root)' = files directly in dirPath.
+const _childQ = db.prepare(`
+  SELECT CASE WHEN instr(rel, '\\') = 0 THEN '(root)'
+              ELSE substr(rel, 1, instr(rel, '\\') - 1) END AS name,
+         COUNT(*) n, COALESCE(SUM(size_bytes),0) bytes
+  FROM (SELECT substr(path, ?) AS rel, size_bytes FROM estate_files WHERE path LIKE ? ESCAPE '!')
+  GROUP BY name ORDER BY n DESC LIMIT ?`)
+export function childrenUnderPath(dirPath: string, limit = 60) {
+  const raw = dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\'
+  const like = raw.replace(/[!%_]/g, (c) => '!' + c) + '%'
+  return _childQ.all(raw.length + 1, like, limit) as { name: string; n: number; bytes: number }[]
 }
 
 export function indexStats() {
