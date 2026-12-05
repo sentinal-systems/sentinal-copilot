@@ -4,7 +4,8 @@
     { "alias": "estate://projects", "path": "D:\\Home Projects" }
   ],
   "ignore_dirs": [
-    ".git", "node_modules", "bin", "obj", ".vs", "dist", "out"
+    ".git", "node_modules", "bin", "obj", ".vs", "dist", "out",
+    "__pycache__", ".next", "target", "007 First Light"
   ],
   "ignore_ext": [],
   "text_ext": [
