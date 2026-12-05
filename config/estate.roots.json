@@ -1,0 +1,21 @@
+{
+  "roots": [
+    { "alias": "estate://repos", "path": "C:\\Users\\htsou\\CascadeProjects" },
+    { "alias": "estate://projects", "path": "D:\\Home Projects" }
+  ],
+  "ignore_dirs": [
+    ".git", "node_modules", "dist", "out", "release", "bin", "obj",
+    ".next", ".turbo", "coverage", "vps-backups", ".archive-sentinel-data"
+  ],
+  "ignore_ext": [
+    ".exe", ".dll", ".so", ".dylib", ".zip", ".7z", ".tar", ".gz",
+    ".mp4", ".mp3", ".wav", ".png", ".jpg", ".jpeg", ".gif", ".ico",
+    ".pak", ".bin", ".dat", ".iso", ".img"
+  ],
+  "text_ext": [
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".txt",
+    ".py", ".rs", ".cpp", ".h", ".hpp", ".cs", ".go", ".java", ".rb",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".env", ".sql", ".html",
+    ".css", ".xml", ".sh", ".ps1", ".bat", ".cmd"
+  ]
+}

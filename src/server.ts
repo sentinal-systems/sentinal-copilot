@@ -1,0 +1,160 @@
+// Sentinal Copilot — HTTP surface.
+// GET  /                     operator HUD (public/index.html)
+// GET  /health /status /tools /audit /approvals /estate/search /estate/stats
+// POST /tool/:name           direct deterministic exec (no LLM)
+// POST /dispatch             router loop
+// POST /approvals/:id/resolve
+// POST /config/airgap
+// POST /estate/reindex
+
+import { createServer } from 'node:http'
+import { readFileSync, existsSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { db, config } from './db.ts'
+import { loadManifests, tools, getTool, executeTool, setAirgap, restoreAirgap } from './tools.ts'
+import { dispatch } from './dispatch.ts'
+import { ollamaStatus } from './ollama.ts'
+import { findFiles, indexStats, reindex } from './indexer.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = resolve(here, '..')
+const PORT: number = config.port
+
+restoreAirgap()
+loadManifests()
+
+const startedAt = Date.now()
+let reindexRunning = false
+
+function json(res: any, code: number, obj: unknown) {
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  res.end(JSON.stringify(obj))
+}
+
+async function body(req: any): Promise<any> {
+  let b = ''
+  for await (const c of req) b += c
+  try { return JSON.parse(b || '{}') } catch { return {} }
+}
+
+const server = createServer(async (req: any, res: any) => {
+  const url = new URL(req.url, `http://localhost:${PORT}`)
+  const p = url.pathname
+  try {
+    // --- static HUD ---
+    if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+      const f = resolve(root, 'public', 'index.html')
+      if (existsSync(f)) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        return res.end(readFileSync(f))
+      }
+    }
+
+    if (req.method === 'GET' && p === '/health') {
+      return json(res, 200, { ok: true, uptime_s: Math.round((Date.now() - startedAt) / 1000), airgap: config.airgap })
+    }
+
+    if (req.method === 'GET' && p === '/status') {
+      const [ollama, approvals] = await Promise.all([
+        ollamaStatus().catch((e) => ({ error: String(e) })),
+        Promise.resolve((db.prepare('SELECT COUNT(*) n FROM pending_approvals WHERE resolved_at IS NULL').get() as any).n),
+      ])
+      return json(res, 200, { uptime_s: Math.round((Date.now() - startedAt) / 1000), airgap: config.airgap, ollama, pending_approvals: approvals, index: indexStats() })
+    }
+
+    if (req.method === 'GET' && p === '/tools') {
+      return json(res, 200, { tools: [...tools.values()].map((t) => ({ name: t.name, description: t.description, safety_tier: t.safety_tier, network: t.network === true, version: t.version, input_schema: t.input_schema })) })
+    }
+
+    if (req.method === 'GET' && p === '/audit') {
+      const limit = Math.min(Number(url.searchParams.get('limit') || 50), 200)
+      return json(res, 200, { audit: db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(limit) })
+    }
+
+    if (req.method === 'GET' && p === '/approvals') {
+      const rows = db.prepare('SELECT * FROM pending_approvals ORDER BY id DESC LIMIT 100').all()
+      return json(res, 200, { approvals: rows })
+    }
+
+    if (req.method === 'GET' && p === '/estate/search') {
+      const q = url.searchParams.get('q') || ''
+      const root_alias = url.searchParams.get('root_alias') || undefined
+      const ext = url.searchParams.get('ext') || undefined
+      const limit = Math.min(Number(url.searchParams.get('limit') || 20), 50)
+      if (!q) return json(res, 400, { error: 'q required' })
+      return json(res, 200, { results: findFiles(q, { root_alias, ext, limit }) })
+    }
+
+    if (req.method === 'GET' && p === '/estate/stats') {
+      return json(res, 200, indexStats())
+    }
+
+    // --- POST endpoints ---
+    if (req.method === 'POST' && p.startsWith('/tool/')) {
+      const name = decodeURIComponent(p.slice(6))
+      const args = await body(req)
+      const t0 = Date.now()
+      try {
+        const result = await executeTool(name, args)
+        return json(res, 200, { ok: true, tool: name, latency_ms: Date.now() - t0, result })
+      } catch (e) {
+        return json(res, 400, { ok: false, tool: name, error: String(e) })
+      }
+    }
+
+    if (req.method === 'POST' && p === '/dispatch') {
+      const b = await body(req)
+      if (!b.prompt || typeof b.prompt !== 'string') return json(res, 400, { error: 'prompt required' })
+      const out = await dispatch(b.prompt, { session: b.session, confirm: b.confirm === true })
+      return json(res, out.ok || out.needs_approval ? 200 : 500, out)
+    }
+
+    if (req.method === 'POST' && p.startsWith('/approvals/') && p.endsWith('/resolve')) {
+      const id = Number(p.split('/')[2])
+      const b = await body(req)
+      const row = db.prepare('SELECT * FROM pending_approvals WHERE id=?').get(id) as any
+      if (!row) return json(res, 404, { error: 'approval not found' })
+      if (row.resolved_at) return json(res, 409, { error: 'already resolved' })
+      const decision = b.decision === 'approve' ? 'approve' : 'reject'
+      let result: any = null
+      let status = decision
+      if (decision === 'approve') {
+        try {
+          result = await executeTool(row.tool_name, JSON.parse(row.args_json))
+          status = 'approved_executed'
+        } catch (e) {
+          status = 'approved_error'
+          result = { error: String(e) }
+        }
+      }
+      db.prepare('UPDATE pending_approvals SET resolved_at=datetime(\'now\'), decision=?, result_json=? WHERE id=?')
+        .run(status, JSON.stringify(result), id)
+      return json(res, 200, { ok: true, id, decision: status, result })
+    }
+
+    if (req.method === 'POST' && p === '/config/airgap') {
+      const b = await body(req)
+      setAirgap(b.enabled === true)
+      return json(res, 200, { ok: true, airgap: config.airgap })
+    }
+
+    if (req.method === 'POST' && p === '/estate/reindex') {
+      if (reindexRunning) return json(res, 409, { error: 'reindex already running' })
+      reindexRunning = true
+      reindex((m) => console.log('[index]', m))
+        .then((s) => json(res, 200, { ok: true, stats: s }))
+        .catch((e) => json(res, 500, { ok: false, error: String(e) }))
+        .finally(() => { reindexRunning = false })
+      return // response sent async
+    }
+
+    json(res, 404, { error: 'not found' })
+  } catch (e) {
+    json(res, 500, { error: String(e) })
+  }
+})
+
+server.listen(PORT, () => {
+  console.log(`sentinal-copilot on http://localhost:${PORT} — ${tools.size} tools, airgap=${config.airgap}`)
+})

@@ -1,0 +1,18 @@
+{
+  "name": "fs.read_snippet",
+  "description": "Read a bounded line range from a text file inside whitelisted estate roots. Path-traversal hardened; refuses paths outside allowed roots.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "path": { "type": "string", "description": "Absolute file path inside an allowed root" },
+      "start_line": { "type": "integer", "minimum": 1, "default": 1 },
+      "end_line": { "type": "integer", "minimum": 1, "default": 200 }
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  },
+  "handler": "builtin:fsReadSnippet"
+}

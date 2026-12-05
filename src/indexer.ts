@@ -1,0 +1,176 @@
+// Estate indexer — walks configured roots, catalogs files into
+// estate_files + estate_files_fts (FTS5). mtime+size incremental:
+// unchanged files are skipped without re-reading content.
+
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { opendir, stat } from 'node:fs/promises'
+import { join, basename, extname, resolve } from 'node:path'
+import { db, config, estateRoots } from './db.ts'
+
+const IGNORE_DIRS = new Set((estateRoots.ignore_dirs || []).map((d: string) => d.toLowerCase()))
+const IGNORE_EXT = new Set((estateRoots.ignore_ext || []).map((e: string) => e.toLowerCase()))
+const TEXT_EXT = new Set((estateRoots.text_ext || []).map((e: string) => e.toLowerCase()))
+const HASH_MAX = config.limits.index_max_file_bytes_for_hash
+const SNIP_MAX = config.limits.index_max_file_bytes_for_snippet
+
+db.exec(`CREATE TABLE IF NOT EXISTS index_meta(key TEXT PRIMARY KEY, value TEXT)`)
+
+interface Root { alias: string; path: string }
+
+async function* walk(dir: string): AsyncGenerator<string> {
+  let entries
+  try {
+    entries = await opendir(dir)
+  } catch {
+    return
+  }
+  for await (const e of entries) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) {
+      if (!IGNORE_DIRS.has(e.name.toLowerCase())) yield* walk(p)
+    } else if (e.isFile()) {
+      yield p
+    }
+  }
+}
+
+function isTextFile(ext: string): boolean {
+  return TEXT_EXT.has(ext.toLowerCase())
+}
+
+async function sha256File(path: string): Promise<string | null> {
+  return new Promise((res) => {
+    const h = createHash('sha256')
+    const s = createReadStream(path)
+    s.on('data', (c) => h.update(c))
+    s.on('end', () => res(h.digest('hex')))
+    s.on('error', () => res(null))
+  })
+}
+
+async function snippetFor(path: string, ext: string): Promise<string | null> {
+  if (!isTextFile(ext)) return null
+  try {
+    const { readFile } = await import('node:fs/promises')
+    const buf = await readFile(path)
+    if (buf.length > SNIP_MAX) return null
+    // skip files with NUL bytes (binary masquerading as text)
+    if (buf.subarray(0, 8192).includes(0)) return null
+    return buf.toString('utf8').slice(0, 500)
+  } catch {
+    return null
+  }
+}
+
+const upsertFile = db.prepare(`INSERT INTO estate_files(path,root_alias,filename,ext,size_bytes,mtime_ms,sha256,snippet_text)
+  VALUES(?,?,?,?,?,?,?,?)
+  ON CONFLICT(path) DO UPDATE SET root_alias=excluded.root_alias, filename=excluded.filename, ext=excluded.ext,
+    size_bytes=excluded.size_bytes, mtime_ms=excluded.mtime_ms, sha256=excluded.sha256, snippet_text=excluded.snippet_text`)
+const getFile = db.prepare('SELECT mtime_ms, size_bytes, sha256, snippet_text FROM estate_files WHERE path=?')
+const delFile = db.prepare('DELETE FROM estate_files WHERE path=?')
+const ftsInsert = db.prepare('INSERT INTO estate_files_fts(rowid, filename, path, snippet) VALUES((SELECT id FROM estate_files WHERE path=?), ?, ?, ?)')
+const ftsDelete = db.prepare('DELETE FROM estate_files_fts WHERE rowid=(SELECT id FROM estate_files WHERE path=?)')
+
+export interface IndexStats {
+  roots: number
+  scanned: number
+  added: number
+  updated: number
+  unchanged: number
+  skipped_ext: number
+  removed: number
+  duration_ms: number
+  last_run: string
+}
+
+export async function reindex(onProgress?: (msg: string) => void): Promise<IndexStats> {
+  const t0 = Date.now()
+  const stats: IndexStats = { roots: 0, scanned: 0, added: 0, updated: 0, unchanged: 0, skipped_ext: 0, removed: 0, duration_ms: 0, last_run: '' }
+  const seen = new Set<string>()
+
+  for (const root of estateRoots.roots as Root[]) {
+    stats.roots++
+    const rootPath = resolve(root.path)
+    onProgress?.(`scanning ${root.alias} (${rootPath})`)
+    for await (const p of walk(rootPath)) {
+      stats.scanned++
+      const ext = extname(p).toLowerCase()
+      if (IGNORE_EXT.has(ext)) { stats.skipped_ext++; continue }
+      seen.add(p)
+
+      let st
+      try { st = await stat(p) } catch { continue }
+      const prev = getFile.get(p) as any
+      if (prev && prev.mtime_ms === st.mtimeMs && prev.size_bytes === st.size) {
+        stats.unchanged++
+        continue
+      }
+
+      const filename = basename(p)
+      const size = st.size
+      const doHash = size <= HASH_MAX
+      const sha256 = doHash ? await sha256File(p) : null
+      const snippet = await snippetFor(p, ext)
+
+      ftsDelete.run(p)
+      upsertFile.run(p, root.alias, filename, ext || null, size, st.mtimeMs, sha256, snippet)
+      ftsInsert.run(p, filename, `${root.alias}/${p}`, snippet || '')
+      if (prev) stats.updated++; else stats.added++
+    }
+  }
+
+  // remove stale rows (files deleted/moved since last index)
+  const all = db.prepare('SELECT path FROM estate_files').all() as { path: string }[]
+  for (const row of all) {
+    if (!seen.has(row.path)) {
+      ftsDelete.run(row.path)
+      delFile.run(row.path)
+      stats.removed++
+    }
+  }
+
+  stats.duration_ms = Date.now() - t0
+  stats.last_run = new Date().toISOString()
+  db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run('last_reindex', JSON.stringify(stats))
+  return stats
+}
+
+export function lastReindex(): IndexStats | null {
+  const r = db.prepare('SELECT value FROM index_meta WHERE key=?').get('last_reindex') as any
+  return r ? JSON.parse(r.value) : null
+}
+
+export function findFiles(q: string, opts: { root_alias?: string; ext?: string; limit?: number } = {}) {
+  const limit = Math.min(opts.limit || 20, 50)
+  // FTS5 MATCH; fall back to LIKE on filename for simple substring queries
+  let rows: any[]
+  try {
+    rows = db.prepare(
+      `SELECT f.path, f.root_alias, f.filename, f.ext, f.size_bytes, f.mtime_ms, f.snippet_text
+       FROM estate_files_fts x JOIN estate_files f ON f.id = x.rowid
+       WHERE estate_files_fts MATCH ? ${opts.root_alias ? 'AND f.root_alias = ?' : ''} ${opts.ext ? 'AND f.ext = ?' : ''}
+       ORDER BY rank LIMIT ?`
+    ).all(q, ...(opts.root_alias ? [opts.root_alias] : []), ...(opts.ext ? [opts.ext.toLowerCase()] : []), limit) as any[]
+  } catch {
+    rows = db.prepare(
+      `SELECT path, root_alias, filename, ext, size_bytes, mtime_ms, snippet_text
+       FROM estate_files WHERE filename LIKE ? ${opts.root_alias ? 'AND root_alias = ?' : ''} ${opts.ext ? 'AND ext = ?' : ''}
+       LIMIT ?`
+    ).all(`%${q}%`, ...(opts.root_alias ? [opts.root_alias] : []), ...(opts.ext ? [opts.ext.toLowerCase()] : []), limit) as any[]
+  }
+  return rows
+}
+
+export function indexStats() {
+  const c = (t: string) => (db.prepare(`SELECT COUNT(*) n FROM ${t}`).get() as any).n
+  return { files: c('estate_files'), last: lastReindex() }
+}
+
+// CLI entry: node src/indexer.ts [--full]
+if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, '/')}`).href) {
+  reindex((m) => console.log('…', m)).then((s) => {
+    console.log('reindex complete:', JSON.stringify(s, null, 2))
+  }).catch((e) => { console.error(e); process.exit(1) })
+}

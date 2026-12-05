@@ -1,0 +1,19 @@
+{
+  "name": "estate.find",
+  "description": "Full-text search the estate file index by filename, path, or content snippet. Returns matching files with root alias, size, and mtime.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "q": { "type": "string", "description": "FTS5 query: words, \"phrases\", or name:term style" },
+      "root_alias": { "type": "string", "description": "Optional filter e.g. estate://repos" },
+      "ext": { "type": "string", "description": "Optional extension filter e.g. .ts" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+    },
+    "required": ["q"],
+    "additionalProperties": false
+  },
+  "handler": "builtin:estateFind"
+}

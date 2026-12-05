@@ -1,0 +1,16 @@
+{
+  "name": "archive.search",
+  "description": "Look up archived captures of a URL via the Internet Archive Wayback availability API. Returns closest snapshot URL and timestamp. Requires network.",
+  "safety_tier": "T0",
+  "network": true,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "url": { "type": "string", "description": "URL to look up in the Wayback Machine" }
+    },
+    "required": ["url"],
+    "additionalProperties": false
+  },
+  "handler": "builtin:archiveSearch"
+}

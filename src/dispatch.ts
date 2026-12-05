@@ -1,0 +1,184 @@
+// L3 — dispatch engine. Router model emits strict JSON envelopes;
+// deterministic tools execute. Hard cap: config.limits.max_hops (3).
+
+import { randomUUID } from 'node:crypto'
+import { config, db } from './db.ts'
+import { routerChat, workerChat } from './ollama.ts'
+import { toolManifestForPrompt, getTool, gateCheck, executeTool, tools } from './tools.ts'
+
+const MAX_HOPS: number = config.limits.max_hops
+const MAX_PROMPT: number = config.limits.max_prompt_chars
+const MAX_RESULT: number = config.limits.max_result_chars || 8000
+
+const ROUTING_SCHEMA = {
+  type: 'object',
+  oneOf: [
+    {
+      type: 'object',
+      properties: {
+        tool: { type: 'string' },
+        args: { type: 'object' },
+      },
+      required: ['tool', 'args'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: { final: { type: 'string' } },
+      required: ['final'],
+      additionalProperties: false,
+    },
+  ],
+}
+
+function systemPrompt(): string {
+  return [
+    'You are Sentinal Copilot, an operator assistant for a personal software estate.',
+    'Reply with ONLY a JSON object, no prose:',
+    '- Call a tool: {"tool":"<name>","args":{...}}',
+    '- Finish: {"final":"<answer>"}',
+    'IMPORTANT: Emit the JSON object immediately. Do NOT narrate, describe, or announce',
+    'what you are about to do — words like "I will use" or "Let me" are forbidden.',
+    'If a tool can answer, your entire reply is {"tool":"...","args":{...}} and nothing else.',
+    'Rules: use tools when they can answer; never invent file contents or statuses;',
+    'cite which tools produced your answer; keep finals brief (1-3 sentences).',
+    'After a tool result arrives, your next reply MUST be {"final": "<summary of what the tool returned>"}.',
+    'Never reply with just a tool name or a bare word as the final.',
+    'Available tools:',
+    JSON.stringify(toolManifestForPrompt()),
+  ].join('\n')
+}
+
+export interface DispatchResult {
+  ok: boolean
+  request_id: string
+  answer?: string
+  needs_approval?: { id: number; tool: string; args: unknown }
+  blocked?: string
+  hops: { hop: number; tool?: string; status: string; latency_ms?: number }[]
+  error?: string
+}
+
+export async function dispatch(prompt: string, opts: { session?: string; confirm?: boolean } = {}): Promise<DispatchResult> {
+  const requestId = randomUUID()
+  const session = opts.session || requestId
+  const hops: DispatchResult['hops'] = []
+  const messages: { role: string; content: string }[] = [
+    { role: 'system', content: systemPrompt() },
+    { role: 'user', content: prompt.slice(0, MAX_PROMPT) },
+  ]
+
+  for (let hop = 1; hop <= MAX_HOPS; hop++) {
+    let llm
+    try {
+      llm = await routerChat(messages, ROUTING_SCHEMA)
+    } catch (e) {
+      // router model unreachable/error → one worker-tier retry before failing
+      try {
+        llm = await workerChat(messages, { format: ROUTING_SCHEMA })
+      } catch (e2) {
+        db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,status,latency_ms) VALUES(?,?,?,?,?,?)')
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, 'llm_error', null)
+        return { ok: false, request_id: requestId, error: `router error: ${e}; worker retry: ${e2}`, hops }
+      }
+    }
+
+    let call: any
+    try {
+      call = JSON.parse(llm.text)
+    } catch {
+      // malformed JSON → one worker retry, then fail closed
+      try {
+        const retry = await workerChat(messages, { format: ROUTING_SCHEMA })
+        call = JSON.parse(retry.text)
+        llm = retry
+      } catch {
+        db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms) VALUES(?,?,?,?,?,?,?)')
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'bad_json', llm.latencyMs)
+        return { ok: false, request_id: requestId, error: 'router returned non-JSON', hops }
+      }
+    }
+
+    if (call.final !== undefined) {
+      const finalText = String(call.final).trim()
+      // degenerate final: empty, bare tool name, narration instead of answer — nudge
+      const isToolName = tools.has(finalText)
+      const isNarration = /^(i will|i'll|let me|i am going|to (get|answer|check|use|find)|sure[,!]|okay[,!]|first,? i)/i.test(finalText)
+      if (finalText.length < 4 || isToolName || isNarration) {
+        db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms) VALUES(?,?,?,?,?,?,?)')
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'degenerate_final', llm.latencyMs)
+        messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: 'That final was unusable. Reply {"final": "<a real 1-3 sentence answer summarizing the tool results>"}.' })
+        hops.push({ hop, status: 'degenerate_final' })
+        continue
+      }
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'final', llm.latencyMs, String(call.final).slice(0, 4000))
+      hops.push({ hop, status: 'final', latency_ms: llm.latencyMs })
+      return { ok: true, request_id: requestId, answer: String(call.final), hops }
+    }
+
+    const toolName = String(call.tool || '')
+    const tool = getTool(toolName)
+    const tier = tool?.safety_tier || '?'
+
+    if (!tool) {
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, null, 'unknown_tool', llm.latencyMs)
+      messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Unknown tool "${toolName}". Choose from the manifest or reply {"final": ...}.` })
+      hops.push({ hop, tool: toolName, status: 'unknown_tool' })
+      continue
+    }
+
+    const gate = gateCheck(tool)
+    if (gate) {
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'blocked', llm.latencyMs)
+      return { ok: false, request_id: requestId, blocked: gate, hops }
+    }
+
+    // T1 → queue for approval (never auto-executes)
+    if (tool.safety_tier === 'T1' && !opts.confirm) {
+      const ins = db.prepare('INSERT INTO pending_approvals(request_id,tool_name,args_json) VALUES(?,?,?)')
+        .run(requestId, toolName, JSON.stringify(call.args || {}))
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'pending_approval', llm.latencyMs)
+      hops.push({ hop, tool: toolName, status: 'pending_approval' })
+      return { ok: true, request_id: requestId, needs_approval: { id: Number(ins.lastInsertRowid), tool: toolName, args: call.args || {} }, hops }
+    }
+
+    // T2 → only with explicit confirm; still logged loudly
+    if (tool.safety_tier === 'T2' && !opts.confirm) {
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'blocked_t2', llm.latencyMs)
+      return { ok: false, request_id: requestId, blocked: `T2 tool ${toolName} requires confirm:true`, hops }
+    }
+
+    const t0 = Date.now()
+    try {
+      const result = await executeTool(toolName, call.args || {})
+      const rlat = Date.now() - t0
+      const resultJson = JSON.stringify(result).slice(0, MAX_RESULT)
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'executed', rlat, resultJson)
+      hops.push({ hop, tool: toolName, status: 'executed', latency_ms: rlat })
+      messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Tool result:\n${resultJson}` })
+    } catch (e) {
+      const rlat = Date.now() - t0
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'error', rlat, String(e).slice(0, 2000))
+      hops.push({ hop, tool: toolName, status: 'error' })
+      messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Tool error: ${String(e).slice(0, 500)}` })
+    }
+  }
+
+  return { ok: false, request_id: requestId, error: `exceeded ${MAX_HOPS} hops`, hops }
+}
+
+// Optional worker-tier synthesis over collected tool outputs.
+export async function synthesize(question: string, context: string): Promise<string> {
+  const r = await workerChat([
+    { role: 'system', content: 'You are Sentinal Copilot. Summarize the tool outputs into a brief, cited answer. No invented facts.' },
+    { role: 'user', content: `Question: ${question}\n\nTool outputs:\n${context.slice(0, 12000)}` },
+  ])
+  return r.text
+}

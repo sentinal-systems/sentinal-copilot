@@ -1,0 +1,14 @@
+{
+  "name": "copilot.status",
+  "description": "Report copilot health: loaded Ollama models/VRAM, tool count, index size, airgap state. Use for questions about the copilot itself or local model status.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:copilotStatus"
+}

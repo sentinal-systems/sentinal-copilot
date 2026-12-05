@@ -1,0 +1,17 @@
+{
+  "name": "estate.move_file",
+  "description": "Move or rename a file within whitelisted estate roots. TIER 1 — queued for operator approval before executing.",
+  "safety_tier": "T1",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "src": { "type": "string", "description": "Absolute source path inside an allowed root" },
+      "dst": { "type": "string", "description": "Absolute destination path inside an allowed root" }
+    },
+    "required": ["src", "dst"],
+    "additionalProperties": false
+  },
+  "handler": "builtin:estateMoveFile"
+}

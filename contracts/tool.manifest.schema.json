@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Sentinal Copilot Tool Manifest",
+  "description": "Contract for a copilot tool. Code-side tools live in src/tools.mjs TOOLS[]; this schema is the versioned wire/registry contract other surfaces (HUD, shell, remote nodes) validate against.",
+  "type": "object",
+  "required": ["name", "description", "tier", "args_schema"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$",
+      "description": "namespaced.tool_name"
+    },
+    "description": { "type": "string", "minLength": 10 },
+    "tier": { "type": "integer", "enum": [0, 1, 2] },
+    "network": {
+      "type": "boolean",
+      "default": false,
+      "description": "true if the tool reaches beyond localhost/LAN-trusted hosts; blocked in airgap mode"
+    },
+    "args_schema": { "type": "object", "description": "JSON Schema (draft-07 subset) for tool arguments" },
+    "version": { "type": "string", "default": "1.0.0" }
+  },
+  "additionalProperties": false
+}

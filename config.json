@@ -1,0 +1,24 @@
+{
+  "port": 8890,
+  "models": {
+    "router": "qwen2.5:3b",
+    "worker": "qwen2.5-coder:7b",
+    "embed": "nomic-embed-text"
+  },
+  "limits": {
+    "max_hops": 3,
+    "max_prompt_chars": 4000,
+    "tool_timeout_ms": 120000,
+    "read_snippet_max_lines": 400,
+    "read_snippet_max_bytes": 65536,
+    "index_max_file_bytes_for_hash": 8388608,
+    "index_max_file_bytes_for_snippet": 1048576
+  },
+  "allowed_roots": [
+    "C:\\Users\\htsou\\CascadeProjects",
+    "D:\\Home Projects",
+    "C:\\Users\\htsou\\Desktop"
+  ],
+  "airgap": false,
+  "ollama_host": "http://localhost:11434"
+}

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinal Copilot</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --fg:#e6edf3; --dim:#8b949e; --acc:#58a6ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 ui-monospace,Consolas,monospace; }
+  header { display:flex; align-items:center; gap:16px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; }
+  .chip { padding:2px 10px; border:1px solid var(--border); border-radius:12px; font-size:12px; color:var(--dim); }
+  .chip.on { color:var(--ok); border-color:var(--ok); }
+  .chip.off { color:var(--bad); border-color:var(--bad); }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap:12px; padding:12px 16px; }
+  @media (max-width:900px){ main{grid-template-columns:1fr;} }
+  section { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:12px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); margin:0 0 10px; }
+  input,textarea,button { font:inherit; background:#0d1117; color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  button.danger { border-color:var(--bad); color:var(--bad); }
+  button.ok { border-color:var(--ok); color:var(--ok); }
+  .row { display:flex; gap:8px; margin-bottom:8px; }
+  .row input { flex:1; }
+  pre { background:#0d1117; border:1px solid var(--border); border-radius:6px; padding:8px; overflow:auto; max-height:280px; font-size:12px; white-space:pre-wrap; word-break:break-word; }
+  .vram { height:8px; background:#0d1117; border:1px solid var(--border); border-radius:4px; overflow:hidden; margin-top:6px; }
+  .vram > div { height:100%; background:var(--acc); transition:width .4s; }
+  .muted { color:var(--dim); font-size:12px; }
+  .appr { border:1px solid var(--warn); border-radius:6px; padding:8px; margin-bottom:8px; }
+  .hit { padding:6px 0; border-bottom:1px solid var(--border); font-size:12px; }
+  .hit .p { color:var(--acc); }
+  .tag { font-size:11px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>SENTINAL COPILOT</h1>
+  <span class="chip" id="health">…</span>
+  <span class="chip" id="airgapChip">airgap: …</span>
+  <button id="airgapBtn" class="danger">AIR-GAP</button>
+  <span class="muted" id="modelInfo"></span>
+</header>
+<main>
+  <section>
+    <h2>Dispatch (natural language)</h2>
+    <div class="row"><input id="prompt" placeholder="e.g. is the archive-sentinel repo dirty? what models are loaded?"></div>
+    <div class="row">
+      <button onclick="dispatch()">Run</button>
+      <label class="muted"><input type="checkbox" id="confirm"> confirm T2</label>
+    </div>
+    <pre id="dispatchOut">—</pre>
+    <h2 style="margin-top:14px">Estate search</h2>
+    <div class="row"><input id="q" placeholder="filename / content FTS5 query"><button onclick="estateSearch()">Find</button></div>
+    <div id="searchOut"></div>
+  </section>
+  <section>
+    <h2>GPU / Models</h2>
+    <div id="gpuInfo" class="muted">…</div>
+    <div class="vram"><div id="vramBar" style="width:0%"></div></div>
+    <h2 style="margin-top:14px">Pending approvals <span class="tag" id="apprCount"></span></h2>
+    <div id="approvals"><span class="muted">none</span></div>
+    <h2 style="margin-top:14px">Audit feed</h2>
+    <pre id="audit">—</pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id)
+const j = (r) => r.json()
+
+async function refresh() {
+  try {
+    const s = await fetch('/status').then(j)
+    $('health').textContent = 'up ' + s.uptime_s + 's'
+    $('health').className = 'chip on'
+    $('airgapChip').textContent = 'airgap: ' + (s.airgap ? 'ON' : 'off')
+    $('airgapChip').className = 'chip ' + (s.airgap ? 'on' : 'off')
+    const o = s.ollama || {}
+    const loaded = (o.loaded || []).map(m => `${m.name} (${(m.size_vram/1e9).toFixed(1)}GB vram)`).join(', ') || 'none'
+    $('modelInfo').textContent = `router:${o.roles?.router||'?'} worker:${o.roles?.worker||'?'} · loaded: ${loaded}`
+    const totalVram = (o.loaded || []).reduce((a,m)=>a+(m.size_vram||0),0)
+    $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
+    $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files?.files ?? '?'} files`
+    $('apprCount').textContent = s.pending_approvals ? `(${s.pending_approvals})` : ''
+    loadApprovals(); loadAudit()
+  } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
+}
+
+async function dispatch() {
+  const prompt = $('prompt').value.trim(); if(!prompt) return
+  $('dispatchOut').textContent = '…'
+  const r = await fetch('/dispatch', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({prompt, confirm: $('confirm').checked})}).then(j)
+  $('dispatchOut').textContent = JSON.stringify(r, null, 2)
+  refresh()
+}
+
+async function estateSearch() {
+  const q = $('q').value.trim(); if(!q) return
+  const r = await fetch('/estate/search?q=' + encodeURIComponent(q)).then(j)
+  $('searchOut').innerHTML = (r.results||[]).map(x =>
+    `<div class="hit"><span class="p">${x.path}</span> <span class="tag">${x.root_alias} ${(x.size_bytes/1024).toFixed(0)}KB</span><br>${(x.snippet_text||'').slice(0,160)}</div>`).join('') || '<span class="muted">no hits</span>'
+}
+
+async function loadApprovals() {
+  const r = await fetch('/approvals').then(j)
+  const pend = (r.approvals||[]).filter(a => !a.resolved_at)
+  $('approvals').innerHTML = pend.length ? pend.map(a =>
+    `<div class="appr"><b>${a.tool_name}</b> <span class="tag">#${a.id}</span><pre>${a.args_json}</pre>
+     <button class="ok" onclick="resolve(${a.id},'approve')">Approve</button>
+     <button class="danger" onclick="resolve(${a.id},'reject')">Reject</button></div>`).join('') : '<span class="muted">none</span>'
+}
+async function resolve(id, decision) {
+  await fetch(`/approvals/${id}/resolve`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({decision})})
+  refresh()
+}
+async function loadAudit() {
+  const r = await fetch('/audit?limit=12').then(j)
+  $('audit').textContent = (r.audit||[]).map(a =>
+    `${a.ts} ${a.status} ${a.tool_name||''} ${a.safety_tier||''} ${a.latency_ms!=null?a.latency_ms+'ms':''}`).join('\n')
+}
+$('airgapBtn').onclick = async () => {
+  const s = await fetch('/status').then(j)
+  await fetch('/config/airgap', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: !s.airgap})})
+  refresh()
+}
+refresh(); setInterval(refresh, 5000)
+</script>
+</body>
+</html>
