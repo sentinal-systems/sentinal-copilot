@@ -4,9 +4,9 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { opendir, stat } from 'node:fs/promises'
+import { opendir, stat, readdir, readFile } from 'node:fs/promises'
 import { join, basename, extname, resolve } from 'node:path'
-import { db, config, estateRoots } from './db.ts'
+import { db, config, estateRoots, ROOT } from './db.ts'
 
 const IGNORE_DIRS = new Set((estateRoots.ignore_dirs || []).map((d: string) => d.toLowerCase()))
 const IGNORE_EXT = new Set((estateRoots.ignore_ext || []).map((e: string) => e.toLowerCase()))
@@ -215,6 +215,8 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
   stats.duration_ms = Date.now() - t0
   stats.last_run = new Date().toISOString()
   writeProgress({ phase: 'done', scanned: stats.scanned, total_estimate: estTotal, files_per_sec: stats.scanned / Math.max(stats.duration_ms / 1000, 1) })
+  const tags = await backfillEntityTags()
+  onProgress?.(`entity tags: ${tags.tagged} files across ${tags.entities} entities`)
   db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run('last_reindex', JSON.stringify(stats))
   return stats
@@ -225,25 +227,105 @@ export function lastReindex(): IndexStats | null {
   return r ? JSON.parse(r.value) : null
 }
 
-export function findFiles(q: string, opts: { root_alias?: string; ext?: string; limit?: number } = {}) {
+// --- entity linking: sentinal-ops registry local_path -> entity id ---
+export interface EntityPath {
+  id: string; name: string; path: string
+  state?: string; lane?: string; maturity?: number; summary?: string
+  atlas_files?: number; atlas_bytes?: number; atlas_newest?: string
+}
+
+const OPS_REGISTRY = resolve(ROOT, '..', 'sentinal-ops', 'registry')
+const ATLAS_LATEST = resolve(ROOT, '..', 'sentinal-ops-atlas', 'latest.json')
+
+let _entityCache: { at: number; list: EntityPath[] } | null = null
+
+export async function loadEntityPaths(): Promise<EntityPath[]> {
+  if (_entityCache && Date.now() - _entityCache.at < 60_000) return _entityCache.list
+  const list: EntityPath[] = []
+  const atlas = new Map<string, any>()
+  try {
+    const a = JSON.parse(await readFile(ATLAS_LATEST, 'utf8'))
+    for (const r of a.rows || []) if (r?.id) atlas.set(r.id, r)
+  } catch { /* atlas absent — registry-only mode */ }
+  try {
+    for (const f of await readdir(OPS_REGISTRY)) {
+      if (!f.endsWith('.json')) continue
+      try {
+        const d = JSON.parse(await readFile(join(OPS_REGISTRY, f), 'utf8'))
+        const arr = Array.isArray(d) ? d : (d.entities || Object.values(d))
+        for (const e of arr as any[]) {
+          if (!e?.local_path) continue
+          const at = atlas.get(e.id)
+          list.push({
+            id: e.id, name: e.name || e.id,
+            path: String(e.local_path).replace(/\//g, '\\').replace(/[\\/]+$/, ''),
+            state: e.state, lane: e.lane, maturity: e.maturity, summary: e.summary,
+            atlas_files: at?.files, atlas_bytes: at?.bytes, atlas_newest: at?.newest_utc,
+          })
+        }
+      } catch { /* skip malformed registry file */ }
+    }
+  } catch { /* registry absent — entity tagging disabled */ }
+  // shortest path first so the most specific (longest) entity wins the tag
+  list.sort((a, b) => a.path.length - b.path.length)
+  _entityCache = { at: Date.now(), list }
+  return list
+}
+
+// Tag every row by entity local_path prefix. Pure path math — no file I/O.
+export async function backfillEntityTags(): Promise<{ tagged: number; entities: number }> {
+  const ents = await loadEntityPaths()
+  db.prepare('UPDATE estate_files SET entity_id=NULL').run()
+  const upd = db.prepare(`UPDATE estate_files SET entity_id=? WHERE path LIKE ? ESCAPE '!'`)
+  let tagged = 0
+  for (const e of ents) {
+    const prefix = (e.path + '\\').replace(/[!%_]/g, (c) => '!' + c)
+    const r = upd.run(e.id, prefix + '%')
+    tagged += Number(r.changes || 0)
+  }
+  return { tagged, entities: ents.length }
+}
+
+export async function entityForPath(p: string): Promise<EntityPath | null> {
+  const norm = p.replace(/\//g, '\\').replace(/[\\/]+$/, '').toLowerCase()
+  let best: EntityPath | null = null
+  for (const e of await loadEntityPaths()) {
+    const ep = e.path.toLowerCase()
+    if ((norm === ep || norm.startsWith(ep + '\\')) && (!best || e.path.length > best.path.length)) best = e
+  }
+  return best
+}
+
+export function findFiles(q: string, opts: { root_alias?: string; ext?: string; entity?: string; limit?: number } = {}) {
   const limit = Math.min(opts.limit || 20, 50)
-  // FTS5 MATCH; fall back to LIKE on filename for simple substring queries
+  const filters: string[] = []
+  const params: (string | number)[] = []
+  if (opts.root_alias) { filters.push('f.root_alias = ?'); params.push(opts.root_alias) }
+  if (opts.ext) { filters.push('f.ext = ?'); params.push(opts.ext.toLowerCase()) }
+  if (opts.entity) { filters.push('f.entity_id = ?'); params.push(opts.entity) }
+  const where = filters.length ? ' AND ' + filters.join(' AND ') : ''
   let rows: any[]
   try {
     rows = db.prepare(
-      `SELECT f.path, f.root_alias, f.filename, f.ext, f.size_bytes, f.mtime_ms, f.snippet_text
+      `SELECT f.path, f.root_alias, f.filename, f.ext, f.size_bytes, f.mtime_ms, f.snippet_text, f.entity_id
        FROM estate_files_fts x JOIN estate_files f ON f.id = x.rowid
-       WHERE estate_files_fts MATCH ? ${opts.root_alias ? 'AND f.root_alias = ?' : ''} ${opts.ext ? 'AND f.ext = ?' : ''}
+       WHERE estate_files_fts MATCH ?${where}
        ORDER BY rank LIMIT ?`
-    ).all(q, ...(opts.root_alias ? [opts.root_alias] : []), ...(opts.ext ? [opts.ext.toLowerCase()] : []), limit) as any[]
+    ).all(q, ...params, limit) as any[]
   } catch {
     rows = db.prepare(
-      `SELECT path, root_alias, filename, ext, size_bytes, mtime_ms, snippet_text
-       FROM estate_files WHERE filename LIKE ? ${opts.root_alias ? 'AND root_alias = ?' : ''} ${opts.ext ? 'AND ext = ?' : ''}
-       LIMIT ?`
-    ).all(`%${q}%`, ...(opts.root_alias ? [opts.root_alias] : []), ...(opts.ext ? [opts.ext.toLowerCase()] : []), limit) as any[]
+      `SELECT path, root_alias, filename, ext, size_bytes, mtime_ms, snippet_text, entity_id
+       FROM estate_files f WHERE filename LIKE ?${where} LIMIT ?`
+    ).all(`%${q}%`, ...params, limit) as any[]
   }
   return rows
+}
+
+export function entityIndexCounts(): Map<string, number> {
+  const rows = db.prepare(
+    'SELECT entity_id, COUNT(*) n FROM estate_files WHERE entity_id IS NOT NULL GROUP BY entity_id'
+  ).all() as any[]
+  return new Map(rows.map((r) => [r.entity_id, r.n]))
 }
 
 export function indexStats() {

@@ -29,6 +29,9 @@ const HANDLER_MAP: Record<string, (args: any) => Promise<any>> = {
   'builtin:fsReadSnippet': handlers.fsReadSnippet,
   'builtin:estateMoveFile': handlers.estateMoveFile,
   'builtin:copilotStatus': handlers.copilotStatus,
+  'builtin:opsEntities': handlers.opsEntities,
+  'builtin:atlasStats': handlers.atlasStats,
+  'builtin:estateCoverage': handlers.estateCoverage,
 }
 
 const ajv = new Ajv({ allErrors: true, useDefaults: true })

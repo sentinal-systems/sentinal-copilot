@@ -1,0 +1,16 @@
+{
+  "name": "atlas.stats",
+  "description": "Read the sentinal-ops-atlas latest scan: per-entity file/byte totals, top extensions, newest mtime. Optionally pass an entity id for its detailed row.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "entity": { "type": "string", "description": "Optional entity id e.g. archive-sentinel for its detailed atlas row" }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:atlasStats"
+}

@@ -83,7 +83,30 @@ const server = createServer(async (req: any, res: any) => {
       const ext = url.searchParams.get('ext') || undefined
       const limit = Math.min(Number(url.searchParams.get('limit') || 20), 50)
       if (!q) return json(res, 400, { error: 'q required' })
-      return json(res, 200, { results: findFiles(q, { root_alias, ext, limit }) })
+      const entity = url.searchParams.get('entity') || undefined
+      return json(res, 200, { results: findFiles(q, { root_alias, ext, entity, limit }) })
+    }
+
+    if (req.method === 'GET' && p === '/estate/entities') {
+      const { loadEntityPaths } = await import('./indexer.ts')
+      const ents = await loadEntityPaths()
+      const counts = db.prepare(
+        'SELECT entity_id, COUNT(*) n FROM estate_files WHERE entity_id IS NOT NULL GROUP BY entity_id'
+      ).all() as any[]
+      const byId = new Map(counts.map((c) => [c.entity_id, c.n]))
+      return json(res, 200, {
+        entities: ents.map((e) => {
+          const indexed = byId.get(e.id) || 0
+          return {
+            id: e.id, name: e.name, path: e.path,
+            indexed_files: indexed,
+            atlas_files: e.atlas_files ?? null,
+            atlas_bytes: e.atlas_bytes ?? null,
+            atlas_newest: e.atlas_newest ?? null,
+            drift_pct: e.atlas_files ? Math.round(((indexed - e.atlas_files) / e.atlas_files) * 100) : null,
+          }
+        }),
+      })
     }
 
     if (req.method === 'GET' && p === '/estate/stats') {

@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { open, rename, mkdir, stat } from 'node:fs/promises'
 import { dirname, resolve, sep, basename } from 'node:path'
 import { config, db } from './db.ts'
-import { findFiles } from './indexer.ts'
+import { findFiles, entityForPath, loadEntityPaths, entityIndexCounts } from './indexer.ts'
 import { ollamaStatus } from './ollama.ts'
 
 const execFileP = promisify(execFile)
@@ -82,10 +82,17 @@ export async function opsStatus(args: { root?: string; max_repos?: number }) {
   }
 
   for (const r of roots) await walk(r, 0)
+  const entities = await loadEntityPaths()
+  for (const r of repos) {
+    const e = await entityForPath(r.path)
+    ;(r as any).entity_id = e?.id || null
+    ;(r as any).entity_name = e?.name || null
+  }
   const dirty = repos.filter((r) => r.dirty > 0)
   return {
     repos_scanned: scanned,
     repos_checked: repos.length,
+    entities_known: entities.length,
     dirty_count: dirty.length,
     clean_count: repos.length - dirty.length,
     dirty_repos: dirty,
@@ -93,10 +100,10 @@ export async function opsStatus(args: { root?: string; max_repos?: number }) {
 }
 
 // --- builtin:estateFind (T0) ---
-export async function estateFind(args: { q: string; root_alias?: string; ext?: string; limit?: number }) {
+export async function estateFind(args: { q: string; root_alias?: string; ext?: string; entity?: string; limit?: number }) {
   const q = String(args.q || '').trim()
   if (!q) throw new Error('q required')
-  const rows = findFiles(q, { root_alias: args.root_alias, ext: args.ext, limit: args.limit || 20 })
+  const rows = findFiles(q, { root_alias: args.root_alias, ext: args.ext, entity: args.entity, limit: args.limit || 20 })
   return { query: q, count: rows.length, results: rows }
 }
 
@@ -124,6 +131,80 @@ export async function fsReadSnippet(args: { path: string; start_line?: number; e
     }
   } finally {
     await fh.close()
+  }
+}
+
+// --- builtin:opsEntities (T0) — sentinal-ops registry entities ---
+export async function opsEntities(args: { state?: string; lane?: string; q?: string; limit?: number }) {
+  const ents = await loadEntityPaths()
+  const q = String(args.q || '').toLowerCase()
+  let rows = ents.filter((e) =>
+    (!args.state || e.state === args.state) &&
+    (!args.lane || e.lane === args.lane) &&
+    (!q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q) || (e.summary || '').toLowerCase().includes(q))
+  )
+  const limit = Math.min(args.limit || 100, 200)
+  return { count: rows.length, entities: rows.slice(0, limit) }
+}
+
+// --- builtin:atlasStats (T0) — sentinal-ops-atlas latest.json ---
+let _atlasCache: { at: number; data: any } | null = null
+async function loadAtlas() {
+  if (_atlasCache && Date.now() - _atlasCache.at < 60_000) return _atlasCache.data
+  const { readFile } = await import('node:fs/promises')
+  const { resolve } = await import('node:path')
+  const { ROOT } = await import('./db.ts')
+  const data = JSON.parse(await readFile(resolve(ROOT, '..', 'sentinal-ops-atlas', 'latest.json'), 'utf8'))
+  _atlasCache = { at: Date.now(), data }
+  return data
+}
+
+export async function atlasStats(args: { entity?: string }) {
+  const a = await loadAtlas()
+  if (args.entity) {
+    const row = (a.rows || []).find((r: any) => r.id === args.entity)
+    if (!row) throw new Error(`entity not in atlas: ${args.entity}`)
+    return { generated_utc: a.generated_utc, entity: row }
+  }
+  return {
+    generated_utc: a.generated_utc,
+    ops_repo: a.ops_repo,
+    entities: a.entities,
+    skipped_no_path: a.skipped_no_path,
+    errors: a.errors,
+    total_bytes: a.total_bytes,
+    total_files: a.total_files,
+    excluded: a.excluded,
+  }
+}
+
+// --- builtin:estateCoverage (T0) — index vs atlas/registry reconciliation ---
+export async function estateCoverage() {
+  const ents = await loadEntityPaths()
+  const counts = entityIndexCounts()
+  const rows = ents.map((e) => {
+    const indexed = counts.get(e.id) || 0
+    return {
+      id: e.id, name: e.name, state: e.state, lane: e.lane,
+      indexed_files: indexed,
+      atlas_files: e.atlas_files ?? null,
+      drift_pct: e.atlas_files ? Math.round(((indexed - e.atlas_files) / e.atlas_files) * 100) : null,
+    }
+  })
+  const tagged = rows.reduce((s, r) => s + r.indexed_files, 0)
+  const withAtlas = rows.filter((r) => r.atlas_files != null)
+  // surface biggest divergences first — that's what "does the index understand
+  // the estate" actually looks like
+  const topDrift = [...rows]
+    .filter((r) => r.drift_pct != null)
+    .sort((a, b) => Math.abs(b.drift_pct!) - Math.abs(a.drift_pct!))
+    .slice(0, 30)
+  return {
+    entities: rows.length,
+    entities_with_atlas: withAtlas.length,
+    tagged_files: tagged,
+    atlas_total_files: withAtlas.reduce((s, r) => s + (r.atlas_files || 0), 0),
+    top_drift: topDrift,
   }
 }
 

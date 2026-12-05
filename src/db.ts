@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS estate_files(
   size_bytes INTEGER,
   mtime_ms INTEGER,
   sha256 TEXT,
-  snippet_text TEXT
+  snippet_text TEXT,
+  entity_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_estate_path ON estate_files(path);
 CREATE INDEX IF NOT EXISTS idx_estate_alias ON estate_files(root_alias);
@@ -65,7 +66,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS estate_files_fts USING fts5(
   filename, path, snippet,
   tokenize = 'unicode61'
 );
+`)
 
+// v2: entity_id links each file to its sentinal-ops registry entity
+const cols = (db.prepare('PRAGMA table_info(estate_files)').all() as any[]).map((c) => c.name)
+if (!cols.includes('entity_id')) {
+  db.exec('ALTER TABLE estate_files ADD COLUMN entity_id TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_estate_entity ON estate_files(entity_id)')
+}
+
+db.exec(`
 CREATE TABLE IF NOT EXISTS index_meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS conversations(
   id TEXT PRIMARY KEY,
@@ -83,3 +93,4 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session);
 `)
 
 export { db }
+export const ROOT = root

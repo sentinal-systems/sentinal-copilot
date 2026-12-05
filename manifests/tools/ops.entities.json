@@ -1,0 +1,19 @@
+{
+  "name": "ops.entities",
+  "description": "List entities from the sentinal-ops registry (the estate system-of-record): id, name, state, lane, maturity, local_path, summary. Filter by state, lane, or text.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "state": { "type": "string", "description": "Optional state filter e.g. released, spike, proposed" },
+      "lane": { "type": "string", "description": "Optional lane filter e.g. product, cluster, internal" },
+      "q": { "type": "string", "description": "Optional substring match on id, name, or summary" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 100 }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:opsEntities"
+}

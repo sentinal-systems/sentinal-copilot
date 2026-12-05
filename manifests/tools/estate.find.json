@@ -10,6 +10,7 @@
       "q": { "type": "string", "description": "FTS5 query: words, \"phrases\", or name:term style" },
       "root_alias": { "type": "string", "description": "Optional filter e.g. estate://repos" },
       "ext": { "type": "string", "description": "Optional extension filter e.g. .ts" },
+      "entity": { "type": "string", "description": "Optional ops-registry entity id filter e.g. archive-sentinel" },
       "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
     },
     "required": ["q"],

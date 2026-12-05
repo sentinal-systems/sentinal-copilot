@@ -1,0 +1,14 @@
+{
+  "name": "estate.coverage",
+  "description": "Reconcile the local file index against the ops registry and atlas scan: per-entity indexed file counts vs atlas-known totals, with drift percentages. Use to answer 'what does the index actually know about the estate'.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:estateCoverage"
+}
