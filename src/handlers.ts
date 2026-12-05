@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { open, rename, mkdir, stat } from 'node:fs/promises'
 import { dirname, resolve, sep, basename } from 'node:path'
 import { config, db } from './db.ts'
-import { findFiles, entityForPath, loadEntityPaths, filesUnderPath } from './indexer.ts'
+import { findFiles, entityForPath, loadEntityPaths, filesUnderPath, newestMtimeUnderPath } from './indexer.ts'
 import { ollamaStatus } from './ollama.ts'
 
 const execFileP = promisify(execFile)
@@ -89,12 +89,33 @@ export async function opsStatus(args: { root?: string; max_repos?: number }) {
     ;(r as any).entity_name = e?.name || null
   }
   const dirty = repos.filter((r) => r.dirty > 0)
+  // triage only dirty repos: last commit + age of newest changed file.
+  // stale = untouched changes older than a week; active = recent work.
+  const { stat: st2 } = await import('node:fs/promises')
+  for (const r of dirty) {
+    const d = r as any
+    try {
+      const { stdout: lastc } = await execFileP('git', ['-C', r.path, 'log', '-1', '--format=%cI'], { timeout: 8000 })
+      d.last_commit = lastc.trim() || null
+    } catch { d.last_commit = null }
+    let newest = 0
+    for (const line of r.changes.slice(0, 20)) {
+      const rel = line.slice(3).split(' -> ').pop()!.replace(/^"|"$/g, '')
+      try {
+        const s = await st2(resolve(r.path, rel))
+        if (s.mtimeMs > newest) newest = s.mtimeMs
+      } catch { /* deleted/renamed edge */ }
+    }
+    d.newest_change_age_days = newest ? Math.round((Date.now() - newest) / 86400000) : null
+    d.triage = d.newest_change_age_days != null && d.newest_change_age_days > 7 ? 'stale' : 'active'
+  }
   return {
     repos_scanned: scanned,
     repos_checked: repos.length,
     entities_known: entities.length,
     dirty_count: dirty.length,
     clean_count: repos.length - dirty.length,
+    stale_dirty: dirty.filter((r) => (r as any).triage === 'stale').length,
     dirty_repos: dirty,
   }
 }
@@ -214,6 +235,42 @@ export async function opsDigest(args: { entity?: string; findings_only?: boolean
     out.findings = (d.findings || []).slice(0, 50)
   }
   return out
+}
+
+// --- builtin:estateDrift (T0) — classify WHY coverage diverges ---
+export async function estateDrift(args: { entity?: string; limit?: number }) {
+  const ents = await loadEntityPaths()
+  const a = await loadAtlas()
+  const atlasById = new Map((a.rows || []).map((r: any) => [r.id, r]))
+  const atlasAt = new Date(a.generated_utc).getTime()
+  const atlasAgeH = Math.round((Date.now() - atlasAt) / 3600000)
+  const q = String(args.entity || '').toLowerCase()
+  let rows = ents
+    .filter((e) => !q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q))
+    .map((e) => {
+      const indexed = filesUnderPath(e.path)
+      const at = atlasById.get(e.id)
+      const atlasFiles = at?.files ?? null
+      const drift = atlasFiles ? Math.round(((indexed - atlasFiles) / atlasFiles) * 100) : null
+      const newest = newestMtimeUnderPath(e.path)
+      let verdict: string
+      if (atlasFiles == null) verdict = 'no-atlas-data'
+      else if (drift != null && Math.abs(drift) <= 3) verdict = 'match'
+      else if (drift != null && drift > 0) {
+        // index ahead — stale atlas if our newest file postdates the scan
+        verdict = newest && newest > atlasAt ? 'atlas-stale' : 'index-ahead-unexplained'
+      } else verdict = 'index-behind'
+      return {
+        id: e.id, name: e.name, state: e.state,
+        indexed_files: indexed, atlas_files: atlasFiles, drift_pct: drift,
+        index_newest: newest ? new Date(newest).toISOString() : null,
+        verdict,
+      }
+    })
+  rows.sort((x, y) => Math.abs(y.drift_pct ?? 0) - Math.abs(x.drift_pct ?? 0))
+  const limit = Math.min(args.limit || 40, 122)
+  const summary = rows.reduce((m: any, r) => { m[r.verdict] = (m[r.verdict] || 0) + 1; return m }, {})
+  return { atlas_generated_utc: a.generated_utc, atlas_age_hours: atlasAgeH, verdicts: summary, rows: rows.slice(0, limit) }
 }
 
 // --- builtin:estateCoverage (T0) — index vs atlas/registry reconciliation ---

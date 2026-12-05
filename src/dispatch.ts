@@ -50,6 +50,7 @@ function systemPrompt(): string {
     '- registry entities, states, proposals -> ops.entities',
     '- file/byte totals, per-entity atlas scan -> atlas.stats',
     '- index-vs-atlas/ops coverage, drift, "what is missing" -> estate.coverage',
+    '- WHY coverage diverged (stale atlas vs real churn) -> estate.drift',
     '- find files by name/content -> estate.find (use 1-3 keywords, not sentences)',
     '- github repos, remote-only, clones -> github.repos',
     '- read file contents -> fs.read_snippet with an exact absolute path',

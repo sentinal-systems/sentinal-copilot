@@ -1,0 +1,17 @@
+{
+  "name": "estate.drift",
+  "description": "Classify WHY the file index diverges from the atlas scan per entity: match, atlas-stale (newer files on disk than the atlas snapshot), index-ahead-unexplained, index-behind, or no-atlas-data. Use for 'why did coverage drift' questions.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "entity": { "type": "string", "description": "Optional entity id/name substring filter" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 122, "default": 40 }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:estateDrift"
+}

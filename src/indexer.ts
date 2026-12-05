@@ -387,6 +387,14 @@ export function filesUnderPath(dirPath: string): number {
   return (_prefixCount.get(prefix) as any).n
 }
 
+const _prefixMaxMtime = db.prepare(`SELECT MAX(mtime_ms) n FROM estate_files WHERE path LIKE ? ESCAPE '!'`)
+export function newestMtimeUnderPath(dirPath: string): number | null {
+  const prefix = (dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\')
+    .replace(/[!%_]/g, (c) => '!' + c) + '%'
+  const r = _prefixMaxMtime.get(prefix) as any
+  return r?.n ?? null
+}
+
 export function indexStats() {
   const c = (t: string) => (db.prepare(`SELECT COUNT(*) n FROM ${t}`).get() as any).n
   return { files: c('estate_files'), last: lastReindex() }
