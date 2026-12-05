@@ -20,5 +20,8 @@
     "C:\\Users\\htsou\\Desktop"
   ],
   "airgap": false,
-  "ollama_host": "http://localhost:11434"
+  "ollama_host": "http://localhost:11434",
+  "github": {
+    "orgs": ["sentinal-systems"]
+  }
 }

@@ -244,6 +244,107 @@ export async function estateCoverage() {
   }
 }
 
+// --- builtin:githubRepos (T0, network) ---
+// GitHub is part of the estate too: repos that only exist remotely still
+// count. Token comes from `git credential fill` — never stored or logged.
+let _ghCache: { at: number; data: any } | null = null
+
+async function githubToken(): Promise<string | null> {
+  const { spawn } = await import('node:child_process')
+  return new Promise((res) => {
+    const p = spawn('git', ['credential', 'fill'], { stdio: ['pipe', 'pipe', 'ignore'] })
+    let out = ''
+    p.stdout.on('data', (d) => (out += d))
+    const done = (v: string | null) => res(v)
+    p.on('close', () => {
+      const m = out.match(/^password=(.*)$/m)
+      done(m ? m[1].trim() : null)
+    })
+    p.on('error', () => done(null))
+    setTimeout(() => { try { p.kill() } catch { /* noop */ } done(null) }, 5000)
+    p.stdin.write('protocol=https\nhost=github.com\n\n')
+    p.stdin.end()
+  })
+}
+
+const normRepoName = (s: string) => s.toLowerCase().replace(/[\s_]+/g, '-')
+
+export async function githubRepos(args: { q?: string; owner?: string; include_remote_only?: boolean }) {
+  if (_ghCache && Date.now() - _ghCache.at < 10 * 60_000) {
+    // fall through to filtering below
+  } else {
+    const token = await githubToken()
+    if (!token) throw new Error('no github credential in git credential manager')
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+    const get = async (path: string) => {
+      const r = await fetch(`https://api.github.com${path}`, { headers, signal: AbortSignal.timeout(20000) })
+      if (!r.ok) throw new Error(`github api ${path}: HTTP ${r.status}`)
+      return r.json()
+    }
+    const [me, userRepos, orgReposList] = await Promise.all([
+      get('/user'),
+      get('/user/repos?per_page=100&visibility=all&affiliation=owner'),
+      Promise.all(((config.github?.orgs as string[]) || ['sentinal-systems']).map((o) => get(`/orgs/${o}/repos?per_page=100&type=all`))),
+    ])
+    const orgs = orgReposList.flat()
+    const seen = new Set<string>()
+    const repos = [...userRepos, ...orgs].filter((r: any) => {
+      const k = r.full_name
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    }).map((r: any) => ({
+      name: r.name,
+      full_name: r.full_name,
+      owner: r.owner?.login,
+      private: !!r.private,
+      html_url: r.html_url,
+      default_branch: r.default_branch,
+      pushed_at: r.pushed_at,
+      size_kb: r.size,
+      description: r.description || null,
+    }))
+    _ghCache = { at: Date.now(), data: { user: me.login, fetched_at: new Date().toISOString(), repos } }
+  }
+  const data = _ghCache!.data
+  // local correlation: entity local_path basenames + top-level dirs of index roots
+  const ents = await loadEntityPaths()
+  const entityByDir = new Map(ents.map((e) => [normRepoName(e.path.split(/[\\/]/).pop() || ''), e.id]))
+  const { readdir } = await import('node:fs/promises')
+  const { estateRoots } = await import('./db.ts')
+  const localDirs = new Set<string>()
+  for (const root of estateRoots.roots || []) {
+    try {
+      for (const d of await readdir(root.path, { withFileTypes: true })) {
+        if (d.isDirectory()) localDirs.add(normRepoName(d.name))
+      }
+    } catch { /* root missing */ }
+  }
+  let repos = data.repos.map((r: any) => ({
+    ...r,
+    entity_id: entityByDir.get(normRepoName(r.name)) || null,
+    local_checkout: localDirs.has(normRepoName(r.name)),
+  }))
+  const q = String(args.q || '').toLowerCase()
+  if (q) repos = repos.filter((r: any) => r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q))
+  if (args.owner) repos = repos.filter((r: any) => r.owner === args.owner || r.full_name.startsWith(args.owner + '/'))
+  // ops/atlas are the source of truth: a repo the registry doesn't know
+  // and this PC doesn't have checked out is a genuine estate gap.
+  const gaps = repos.filter((r: any) => !r.entity_id || !r.local_checkout)
+  return {
+    github_user: data.user,
+    fetched_at: data.fetched_at,
+    total: repos.length,
+    remote_only: repos.filter((r: any) => !r.local_checkout).length,
+    unregistered: repos.filter((r: any) => !r.entity_id).length,
+    gaps: gaps.slice(0, 60).map((r: any) => ({
+      full_name: r.full_name, private: r.private, local_checkout: r.local_checkout,
+      entity_id: r.entity_id, pushed_at: r.pushed_at, html_url: r.html_url,
+    })),
+    repos,
+  }
+}
+
 // --- builtin:copilotStatus (T0) ---
 export async function copilotStatus() {
   const { ollamaStatus } = await import('./ollama.ts')

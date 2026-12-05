@@ -1,0 +1,17 @@
+{
+  "name": "github.repos",
+  "description": "List GitHub repositories across the configured owners (personal account + orgs like sentinal-systems), including private repos. Correlates each repo with the ops registry entity and whether a local checkout exists — remote-only repos are flagged. Uses the git credential manager token; cached 10 minutes.",
+  "safety_tier": "T0",
+  "network": true,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "q": { "type": "string", "description": "Optional substring filter on name or description" },
+      "owner": { "type": "string", "description": "Optional owner filter e.g. sentinal-systems or harrythebear18-lab" }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:githubRepos"
+}
