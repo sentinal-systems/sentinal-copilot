@@ -76,6 +76,13 @@ if (!cols.includes('entity_id')) {
 }
 
 db.exec(`
+CREATE TABLE IF NOT EXISTS estate_embeddings(
+  path TEXT PRIMARY KEY,
+  vec BLOB NOT NULL,
+  model TEXT NOT NULL,
+  embedded_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_embedded_at ON estate_embeddings(embedded_at);
 CREATE TABLE IF NOT EXISTS index_meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS conversations(
   id TEXT PRIMARY KEY,

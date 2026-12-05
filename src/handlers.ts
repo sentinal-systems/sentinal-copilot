@@ -128,6 +128,15 @@ export async function estateFind(args: { q: string; root_alias?: string; ext?: s
   return { query: q, count: rows.length, results: rows }
 }
 
+// --- builtin:estateSemantic (T0) — embedding similarity over file snippets ---
+export async function estateSemantic(args: { q: string; limit?: number }) {
+  const q = String(args.q || '').trim()
+  if (!q) throw new Error('q required')
+  const { semanticSearch, embedderStatus } = await import('./embedder.ts')
+  const res = await semanticSearch(q, args.limit || 20)
+  return { ...res, embedder: embedderStatus() }
+}
+
 // --- builtin:fsReadSnippet (T0) ---
 export async function fsReadSnippet(args: { path: string; start_line?: number; end_line?: number }) {
   const abs = assertAllowedPath(args.path)

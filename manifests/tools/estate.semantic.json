@@ -1,0 +1,17 @@
+{
+  "name": "estate.semantic",
+  "description": "Semantic similarity search over the estate file index using local embeddings (nomic-embed-text). Finds files by MEANING, not keywords — e.g. 'the code that handles wayback snapshots' finds wayback.ts even without those words. Use when estate.find keyword search fails or the user describes what a file does rather than its name. Coverage grows as the background embedder works through the index.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "q": { "type": "string", "description": "Natural-language description of what the file does or contains" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+    },
+    "required": ["q"],
+    "additionalProperties": false
+  },
+  "handler": "builtin:estateSemantic"
+}

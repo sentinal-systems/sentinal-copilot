@@ -16,6 +16,7 @@ import { loadManifests, tools, getTool, executeTool, setAirgap, restoreAirgap } 
 import { dispatch } from './dispatch.ts'
 import { ollamaStatus } from './ollama.ts'
 import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath } from './indexer.ts'
+import { startEmbedder, embedderStatus, semanticSearch } from './embedder.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
@@ -23,6 +24,12 @@ const PORT: number = config.port
 
 restoreAirgap()
 loadManifests()
+
+// semantic embedder — background, low priority; no-op if model missing
+import('./embedder.ts').then(async ({ startEmbedder }) => {
+  const { modelAvailable } = await import('./ollama.ts')
+  if (await modelAvailable(config.models.embed || 'nomic-embed-text')) startEmbedder()
+}).catch(() => { /* embedder optional */ })
 
 const startedAt = Date.now()
 let reindexRunning = false
@@ -162,6 +169,21 @@ const server = createServer(async (req: any, res: any) => {
     if (req.method === 'GET' && p === '/estate/progress') {
       const { getProgress } = await import('./indexer.ts')
       return json(res, 200, { progress: getProgress() })
+    }
+
+    if (req.method === 'GET' && p === '/estate/semantic') {
+      const q = url.searchParams.get('q') || ''
+      const limit = Math.min(Number(url.searchParams.get('limit') || 20), 50)
+      if (!q) return json(res, 400, { error: 'q required' })
+      try {
+        return json(res, 200, await semanticSearch(q, limit))
+      } catch (e) {
+        return json(res, 200, { q, error: String(e), results: [] })
+      }
+    }
+
+    if (req.method === 'GET' && p === '/estate/embed-status') {
+      return json(res, 200, embedderStatus())
     }
 
     // --- POST endpoints ---

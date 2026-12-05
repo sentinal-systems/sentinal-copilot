@@ -54,7 +54,7 @@
     </div>
     <pre id="dispatchOut">—</pre>
     <h2 style="margin-top:14px">Estate search</h2>
-    <div class="row"><input id="q" placeholder="filename / content FTS5 query"><button onclick="estateSearch()">Find</button></div>
+    <div class="row"><input id="q" placeholder="filename / content FTS5 query — or describe a file's purpose for semantic"><button onclick="estateSearch()">Find</button><label class="muted" style="font-size:11px"><input type="checkbox" id="sem"> semantic</label></div>
     <div id="searchOut"></div>
   </section>
   <section>
@@ -141,9 +141,11 @@ async function dispatch() {
 
 async function estateSearch() {
   const q = $('q').value.trim(); if(!q) return
-  const r = await fetch('/estate/search?q=' + encodeURIComponent(q)).then(j)
-  $('searchOut').innerHTML = (r.results||[]).map(x =>
-    `<div class="hit"><span class="p">${x.path}</span> <span class="tag">${x.root_alias} ${(x.size_bytes/1024).toFixed(0)}KB</span><br>${(x.snippet_text||'').slice(0,160)}</div>`).join('') || '<span class="muted">no hits</span>'
+  const sem = $('sem') && $('sem').checked
+  const r = await fetch((sem ? '/estate/semantic?q=' : '/estate/search?q=') + encodeURIComponent(q)).then(j)
+  const cov = r.coverage ? ` <span class="muted">(${r.coverage.embedded.toLocaleString()}/${r.coverage.total_files.toLocaleString()} embedded)</span>` : ''
+  $('searchOut').innerHTML = cov + ((r.results||[]).map(x =>
+    `<div class="hit"><span class="p">${x.path}</span> <span class="tag">${x.root_alias} ${(x.size_bytes/1024).toFixed(0)}KB${x.score!=null?' score '+x.score:''}</span><br>${(x.snippet_text||'').slice(0,160)}</div>`).join('') || '<span class="muted">no hits</span>')
 }
 
 async function loadApprovals() {
