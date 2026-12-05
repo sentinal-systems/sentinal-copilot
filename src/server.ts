@@ -195,6 +195,26 @@ const server = createServer(async (req: any, res: any) => {
       })
     }
 
+    if (req.method === 'GET' && p === '/stt/status') {
+      const { sttStatus } = await import('./stt.ts')
+      return json(res, 200, sttStatus())
+    }
+
+    if (req.method === 'POST' && p === '/stt') {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c)
+      const buf = Buffer.concat(chunks)
+      if (buf.length < 6400 || buf.length % 4 !== 0) return json(res, 400, { error: 'expected raw Float32 PCM, 16kHz mono' })
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+      const pcm = new Float32Array(ab)
+      try {
+        const { transcribe } = await import('./stt.ts')
+        return json(res, 200, await transcribe(pcm))
+      } catch (e) {
+        return json(res, 500, { error: String(e).slice(0, 300) })
+      }
+    }
+
     if (req.method === 'POST' && p === '/ops/proactive/run') {
       const { proactiveRun } = await import('./proactive.ts')
       return json(res, 200, await proactiveRun())

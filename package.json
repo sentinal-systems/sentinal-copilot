@@ -9,8 +9,11 @@
     "index": "node src/indexer.ts",
     "test": "node --test \"test/*.test.ts\""
   },
-  "engines": { "node": ">=24.14" },
+  "engines": {
+    "node": ">=24.14"
+  },
   "dependencies": {
+    "@xenova/transformers": "^2.17.2",
     "ajv": "^8.17.1"
   }
 }

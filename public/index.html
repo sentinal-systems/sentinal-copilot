@@ -106,22 +106,67 @@ async function refresh() {
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
-// --- voice I/O (browser APIs; see note: webkitSpeechRecognition may use
-//     Google's service in Chrome — for true offline STT wire whisper.cpp later) ---
+// --- voice I/O ---
+// Primary: fully-offline Whisper STT — MediaRecorder captures, browser
+// decodes to 16kHz mono Float32 PCM, POST /stt transcribes locally.
+// Fallback: webkitSpeechRecognition (may use Google's service in Chrome).
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition
-let recog = null, listening = false
-if (SR) {
-  recog = new SR()
-  recog.lang = 'en-GB'; recog.interimResults = false; recog.maxAlternatives = 1
-  recog.onresult = (e) => { $('prompt').value = e.results[0][0].transcript; listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor=''; }
-  recog.onend = () => { listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor=''; }
-  recog.onerror = () => { listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor=''; }
-  $('micBtn').onclick = () => {
-    if (listening) { recog.stop(); return }
-    try { recog.start(); listening=true; $('micBtn').textContent='⏺'; $('micBtn').style.borderColor='var(--bad)'; }
-    catch(e) { /* already started */ }
+let recog = null, listening = false, mediaRec = null, micStream = null
+
+function micIdle() { listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor='' }
+function micBusy() { listening=true; $('micBtn').textContent='⏺'; $('micBtn').style.borderColor='var(--bad)' }
+
+function startSR() {
+  if (!SR) return false
+  if (!recog) {
+    recog = new SR()
+    recog.lang = 'en-GB'; recog.interimResults = false; recog.maxAlternatives = 1
+    recog.onresult = (e) => { $('prompt').value = e.results[0][0].transcript; micIdle() }
+    recog.onend = micIdle; recog.onerror = micIdle
   }
-} else { $('micBtn').style.display='none' }
+  try { recog.start(); micBusy(); return true } catch(e) { return false }
+}
+
+async function blobToPcm16k(blob) {
+  const ab = await blob.arrayBuffer()
+  const actx = new AudioContext()
+  const audio = await actx.decodeAudioData(ab)
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(audio.duration * 16000)), 16000)
+  const src = off.createBufferSource(); src.buffer = audio; src.connect(off.destination); src.start()
+  const rendered = await off.startRendering()
+  return rendered.getChannelData(0)
+}
+
+async function startLocalSTT() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return false
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch(e) { return false }
+  const chunks = []
+  mediaRec = new MediaRecorder(micStream)
+  mediaRec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+  mediaRec.onstop = async () => {
+    micStream?.getTracks().forEach(t => t.stop()); micStream = null
+    micIdle()
+    try {
+      const blob = new Blob(chunks, { type: mediaRec.mimeType || 'audio/webm' })
+      const pcm = await blobToPcm16k(blob)
+      const r = await fetch('/stt', { method:'POST', headers:{'Content-Type':'application/octet-stream'}, body: pcm.buffer }).then(j)
+      if (r.text) $('prompt').value = r.text
+      else if (r.error) console.warn('stt:', r.error)
+    } catch(e) { console.warn('stt failed', e); startSR() }
+  }
+  mediaRec.start()
+  micBusy()
+  setTimeout(() => { if (mediaRec && mediaRec.state === 'recording') mediaRec.stop() }, 30000)
+  return true
+}
+
+$('micBtn').onclick = async () => {
+  if (listening) { if (mediaRec?.state === 'recording') mediaRec.stop(); else recog?.stop(); return }
+  if (!(await startLocalSTT())) startSR()
+}
+if (!navigator.mediaDevices?.getUserMedia && !SR) $('micBtn').style.display='none'
 
 function speak(text) {
   if (!$('speak').checked || !window.speechSynthesis) return
