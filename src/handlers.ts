@@ -135,12 +135,14 @@ export async function fsReadSnippet(args: { path: string; start_line?: number; e
 }
 
 // --- builtin:opsEntities (T0) — sentinal-ops registry entities ---
-export async function opsEntities(args: { state?: string; lane?: string; q?: string; limit?: number }) {
+export async function opsEntities(args: { state?: string; lane?: string; file?: string; q?: string; limit?: number }) {
   const ents = await loadEntityPaths()
   const q = String(args.q || '').toLowerCase()
+  const fileFilter = args.file ? args.file.replace(/\.json$/, '') : null
   let rows = ents.filter((e) =>
     (!args.state || e.state === args.state) &&
     (!args.lane || e.lane === args.lane) &&
+    (!fileFilter || (e.registry_file || '').replace(/\.json$/, '') === fileFilter) &&
     (!q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q) || (e.summary || '').toLowerCase().includes(q))
   )
   const limit = Math.min(args.limit || 100, 200)

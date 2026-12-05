@@ -49,6 +49,10 @@ async function sha256File(path: string): Promise<string | null> {
   })
 }
 
+const SNIPPET_DISPLAY = 500
+const SNIPPET_FTS = 8192
+const SNIPPET_VERSION = 2
+
 async function snippetFor(path: string, ext: string): Promise<string | null> {
   if (!isTextFile(ext)) return null
   try {
@@ -57,7 +61,7 @@ async function snippetFor(path: string, ext: string): Promise<string | null> {
     if (buf.length > SNIP_MAX) return null
     // skip files with NUL bytes (binary masquerading as text)
     if (buf.subarray(0, 8192).includes(0)) return null
-    return buf.toString('utf8').slice(0, 500)
+    return buf.toString('utf8').slice(0, SNIPPET_FTS)
   } catch {
     return null
   }
@@ -128,6 +132,8 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
   const stats: IndexStats = { roots: 0, scanned: 0, added: 0, updated: 0, unchanged: 0, skipped_ext: 0, removed: 0, duration_ms: 0, last_run: '' }
   const seen = new Set<string>()
   const roots = estateRoots.roots as Root[]
+  const sv = db.prepare('SELECT value FROM index_meta WHERE key=?').get('snippet_version') as any
+  const snippetVersion = sv ? Number(sv.value) : 1
 
   // Augment with entity local_paths the configured roots don't cover —
   // ops/atlas define the estate; the index should match their locations.
@@ -195,7 +201,16 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
       let st
       try { st = await stat(p) } catch { continue }
       const prev = getFile.get(p) as any
-      if (prev && prev.mtime_ms === st.mtimeMs && prev.size_bytes === st.size) {
+      const needsResnippet = snippetVersion < SNIPPET_VERSION && prev && isTextFile(ext)
+      if (prev && prev.mtime_ms === st.mtimeMs && prev.size_bytes === st.size && !needsResnippet) {
+        stats.unchanged++
+      } else if (needsResnippet) {
+        // unchanged file, stale snippet depth — refresh FTS content only,
+        // no re-hash, no stat churn
+        const snippet = await snippetFor(p, ext)
+        db.prepare('UPDATE estate_files SET snippet_text=? WHERE path=?').run(snippet ? snippet.slice(0, SNIPPET_DISPLAY) : null, p)
+        ftsDelete.run(p)
+        ftsInsert.run(p, basename(p), `${root.alias}/${p}`, snippet || '')
         stats.unchanged++
       } else {
         const filename = basename(p)
@@ -205,7 +220,7 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
         const snippet = await snippetFor(p, ext)
 
         ftsDelete.run(p)
-        upsertFile.run(p, root.alias, filename, ext || null, size, st.mtimeMs, sha256, snippet)
+        upsertFile.run(p, root.alias, filename, ext || null, size, st.mtimeMs, sha256, snippet ? snippet.slice(0, SNIPPET_DISPLAY) : null)
         ftsInsert.run(p, filename, `${root.alias}/${p}`, snippet || '')
         if (prev) stats.updated++; else stats.added++
       }
@@ -250,6 +265,8 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
   onProgress?.(`entity tags: ${tags.tagged} files across ${tags.entities} entities`)
   db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run('last_reindex', JSON.stringify(stats))
+  db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run('snippet_version', String(SNIPPET_VERSION))
   return stats
 }
 
@@ -261,7 +278,7 @@ export function lastReindex(): IndexStats | null {
 // --- entity linking: sentinal-ops registry local_path -> entity id ---
 export interface EntityPath {
   id: string; name: string; path: string
-  state?: string; lane?: string; maturity?: number; summary?: string
+  state?: string; lane?: string; maturity?: number; summary?: string; registry_file?: string
   atlas_files?: number; atlas_bytes?: number; atlas_newest?: string
 }
 
@@ -291,6 +308,7 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
             id: e.id, name: e.name || e.id,
             path: String(e.local_path).replace(/\//g, '\\').replace(/[\\/]+$/, ''),
             state: e.state, lane: e.lane, maturity: e.maturity, summary: e.summary,
+            registry_file: f,
             atlas_files: at?.files, atlas_bytes: at?.bytes, atlas_newest: at?.newest_utc,
           })
         }

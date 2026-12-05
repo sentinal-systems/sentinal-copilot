@@ -22,7 +22,7 @@ async function chat(model: string, messages: { role: string; content: string }[]
       model,
       messages,
       stream: false,
-      options: { temperature: 0, num_predict: 1500, ...(opts.options as object || {}) },
+      options: { temperature: 0, num_predict: 1500, num_ctx: 8192, ...(opts.options as object || {}) },
       ...(opts.format ? { format: opts.format } : {}),
     }),
   })
