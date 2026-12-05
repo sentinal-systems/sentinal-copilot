@@ -163,7 +163,8 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
   writeProgress({ phase: 'counting', scanned: 0, total_estimate: 0, added: 0, updated: 0, unchanged: 0, skipped_ext: 0, started_at: new Date().toISOString() })
   const cached = db.prepare('SELECT value FROM index_meta WHERE key=?').get('last_total_estimate') as any
   let estTotal = 0
-  const rootsSig = allRoots.map((r) => r.path).sort().join('|')
+  const rootsSig = allRoots.map((r) => r.path).sort().join('|') +
+    '|' + JSON.stringify({ d: estateRoots.ignore_dirs, e: estateRoots.ignore_ext })
   const cachedEst = cached ? JSON.parse(cached.value) : null
   const estFresh = cachedEst && cachedEst.sig === rootsSig && Date.now() - new Date(cachedEst.at).getTime() < 24 * 3600 * 1000
   if (estFresh) {

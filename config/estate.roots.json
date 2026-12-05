@@ -4,16 +4,9 @@
     { "alias": "estate://projects", "path": "D:\\Home Projects" }
   ],
   "ignore_dirs": [
-    ".git", "node_modules", "dist", "out", "release", "bin", "obj",
-    ".next", ".turbo", "coverage", "vps-backups", ".archive-sentinel-data",
-    ".venv", "venv", "__pycache__", ".gradle", ".idea", ".vscode",
-    "target", "build", ".pio", ".pioenv", ".dart_tool", "Pods", ".vs"
+    ".git", "node_modules", "bin", "obj", ".vs", "dist", "out"
   ],
-  "ignore_ext": [
-    ".exe", ".dll", ".so", ".dylib", ".zip", ".7z", ".tar", ".gz",
-    ".mp4", ".mp3", ".wav", ".png", ".jpg", ".jpeg", ".gif", ".ico",
-    ".pak", ".bin", ".dat", ".iso", ".img"
-  ],
+  "ignore_ext": [],
   "text_ext": [
     ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".txt",
     ".py", ".rs", ".cpp", ".h", ".hpp", ".cs", ".go", ".java", ".rb",
