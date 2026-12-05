@@ -1,0 +1,8 @@
+{
+  "name": "sentinal-copilot-console",
+  "version": "0.1.0",
+  "description": "Sentinal Copilot — Electron shell over the :8890 daemon (HUD, dispatch, approvals, audit)",
+  "main": "main.cjs",
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "^33.0.0" }
+}
