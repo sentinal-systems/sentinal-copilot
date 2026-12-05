@@ -88,15 +88,11 @@ const server = createServer(async (req: any, res: any) => {
     }
 
     if (req.method === 'GET' && p === '/estate/entities') {
-      const { loadEntityPaths } = await import('./indexer.ts')
+      const { loadEntityPaths, filesUnderPath } = await import('./indexer.ts')
       const ents = await loadEntityPaths()
-      const counts = db.prepare(
-        'SELECT entity_id, COUNT(*) n FROM estate_files WHERE entity_id IS NOT NULL GROUP BY entity_id'
-      ).all() as any[]
-      const byId = new Map(counts.map((c) => [c.entity_id, c.n]))
       return json(res, 200, {
         entities: ents.map((e) => {
-          const indexed = byId.get(e.id) || 0
+          const indexed = filesUnderPath(e.path)
           return {
             id: e.id, name: e.name, path: e.path,
             indexed_files: indexed,

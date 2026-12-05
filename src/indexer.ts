@@ -359,6 +359,16 @@ export function entityIndexCounts(): Map<string, number> {
   return new Map(rows.map((r) => [r.entity_id, r.n]))
 }
 
+// Atlas semantics: it counts every file under an entity's local_path,
+// including files claimed by nested child entities and duplicate-path
+// siblings. To reconcile 1:1 we count by path prefix, not entity_id.
+const _prefixCount = db.prepare(`SELECT COUNT(*) n FROM estate_files WHERE path LIKE ? ESCAPE '!'`)
+export function filesUnderPath(dirPath: string): number {
+  const prefix = (dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\')
+    .replace(/[!%_]/g, (c) => '!' + c) + '%'
+  return (_prefixCount.get(prefix) as any).n
+}
+
 export function indexStats() {
   const c = (t: string) => (db.prepare(`SELECT COUNT(*) n FROM ${t}`).get() as any).n
   return { files: c('estate_files'), last: lastReindex() }

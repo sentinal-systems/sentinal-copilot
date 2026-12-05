@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { open, rename, mkdir, stat } from 'node:fs/promises'
 import { dirname, resolve, sep, basename } from 'node:path'
 import { config, db } from './db.ts'
-import { findFiles, entityForPath, loadEntityPaths, entityIndexCounts } from './indexer.ts'
+import { findFiles, entityForPath, loadEntityPaths, filesUnderPath } from './indexer.ts'
 import { ollamaStatus } from './ollama.ts'
 
 const execFileP = promisify(execFile)
@@ -217,9 +217,11 @@ export async function opsDigest(args: { entity?: string; findings_only?: boolean
 // --- builtin:estateCoverage (T0) — index vs atlas/registry reconciliation ---
 export async function estateCoverage() {
   const ents = await loadEntityPaths()
-  const counts = entityIndexCounts()
+  // path-prefix counts match atlas semantics (nested + duplicate-path
+  // entities each see their full subtree), unlike entity_id tags which
+  // only credit the most specific claimant
   const rows = ents.map((e) => {
-    const indexed = counts.get(e.id) || 0
+    const indexed = filesUnderPath(e.path)
     return {
       id: e.id, name: e.name, state: e.state, lane: e.lane,
       indexed_files: indexed,
