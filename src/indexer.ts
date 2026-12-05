@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { opendir, stat, readdir, readFile } from 'node:fs/promises'
-import { join, basename, extname, resolve } from 'node:path'
+import { join, basename, extname, resolve, sep } from 'node:path'
 import { db, config, estateRoots, ROOT } from './db.ts'
 
 const IGNORE_DIRS = new Set((estateRoots.ignore_dirs || []).map((d: string) => d.toLowerCase()))
@@ -129,29 +129,59 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
   const seen = new Set<string>()
   const roots = estateRoots.roots as Root[]
 
+  // Augment with entity local_paths the configured roots don't cover —
+  // ops/atlas define the estate; the index should match their locations.
+  // Entity dirs nested inside an accepted dir are skipped (parent walk
+  // covers them; entity_id backfill still tags them correctly).
+  const entityDirs: Root[] = []
+  try {
+    const ents = await loadEntityPaths()
+    const accepted = roots.map((r) => resolve(r.path).toLowerCase())
+    const cands: { id: string; dir: string }[] = []
+    const seenDir = new Set<string>()
+    for (const e of ents) {
+      const dir = resolve(e.path)
+      const key = dir.toLowerCase()
+      if (seenDir.has(key)) continue
+      seenDir.add(key)
+      try { if (!(await stat(dir)).isDirectory()) continue } catch { continue }
+      cands.push({ id: e.id, dir })
+    }
+    cands.sort((a, b) => a.dir.length - b.dir.length)
+    for (const c of cands) {
+      const lc = c.dir.toLowerCase()
+      if (accepted.some((a) => lc === a || lc.startsWith(a + sep))) continue
+      entityDirs.push({ alias: `entity://${c.id}`, path: c.dir })
+      accepted.push(lc)
+    }
+  } catch { /* entity paths unavailable — configured roots only */ }
+  const allRoots = [...roots, ...entityDirs]
+  if (entityDirs.length) onProgress?.(`${entityDirs.length} entity roots outside configured roots`)
+
   // Phase 1: total estimate. Reuse the last count if fresh (<24h) —
   // estate size drifts slowly and the count pass costs ~1min on 400k files.
   writeProgress({ phase: 'counting', scanned: 0, total_estimate: 0, added: 0, updated: 0, unchanged: 0, skipped_ext: 0, started_at: new Date().toISOString() })
   const cached = db.prepare('SELECT value FROM index_meta WHERE key=?').get('last_total_estimate') as any
   let estTotal = 0
+  const rootsSig = allRoots.map((r) => r.path).sort().join('|')
   const cachedEst = cached ? JSON.parse(cached.value) : null
-  const estFresh = cachedEst && Date.now() - new Date(cachedEst.at).getTime() < 24 * 3600 * 1000
+  const estFresh = cachedEst && cachedEst.sig === rootsSig && Date.now() - new Date(cachedEst.at).getTime() < 24 * 3600 * 1000
   if (estFresh) {
     estTotal = cachedEst.value
     onProgress?.(`using cached total estimate ${estTotal} (from ${cachedEst.at})`)
   } else {
     onProgress?.('estimating totals (count-only pass)')
-    for (const root of roots) {
+    for (const root of allRoots) {
       estTotal += await countRoot(resolve(root.path))
     }
     db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
-      .run('last_total_estimate', JSON.stringify({ value: estTotal, at: new Date().toISOString() }))
+      .run('last_total_estimate', JSON.stringify({ value: estTotal, at: new Date().toISOString(), sig: rootsSig }))
   }
 
   // Phase 2: real scan
   let lastWrite = 0
-  for (let ri = 0; ri < roots.length; ri++) {
-    const root = roots[ri]
+  for (let ri = 0; ri < allRoots.length; ri++) {
+    const root = allRoots[ri]
     stats.roots++
     const rootPath = resolve(root.path)
     onProgress?.(`scanning ${root.alias} (${rootPath})`)
@@ -188,7 +218,7 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
           phase: 'scanning',
           root_alias: root.alias,
           root_index: ri + 1,
-          roots_total: roots.length,
+          roots_total: allRoots.length,
           scanned: stats.scanned,
           total_estimate: estTotal,
           added: stats.added,
