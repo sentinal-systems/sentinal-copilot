@@ -1,7 +1,7 @@
 {
   "port": 8890,
   "models": {
-    "router": "qwen2.5:3b",
+    "router": "qwen2.5-coder:7b",
     "worker": "qwen2.5-coder:7b",
     "embed": "nomic-embed-text"
   },

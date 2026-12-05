@@ -81,6 +81,11 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
     { role: 'system', content: systemPrompt() },
     { role: 'user', content: prompt.slice(0, MAX_PROMPT) },
   ]
+  // worker-tier answer candidate: set when a large tool result was
+  // digested. Used as THE answer only for single-tool dispatches —
+  // multi-tool finals stay with the router (worker saw one payload).
+  let workerAnswer: string | null = null
+  let toolsExecuted = 0
 
   for (let hop = 1; hop <= MAX_HOPS; hop++) {
     let llm
@@ -114,7 +119,10 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
     }
 
     if (call.final !== undefined) {
-      const finalText = String(call.final).trim()
+      // single-tool dispatch with a digested result: the 7B worker already
+      // wrote a faithful answer from the full payload — prefer it over the
+      // 3B router's paraphrase of the digest
+      const finalText = (toolsExecuted === 1 && workerAnswer) ? workerAnswer : String(call.final).trim()
       // degenerate final: empty, bare tool name, narration instead of answer — nudge
       const isToolName = tools.has(finalText)
       const isNarration = /^(i will|i'll|let me|i am going|to (get|answer|check|use|find)|sure[,!]|okay[,!]|first,? i)/i.test(finalText)
@@ -126,9 +134,9 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
         continue
       }
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'final', llm.latencyMs, String(call.final).slice(0, 4000))
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'final', llm.latencyMs, finalText.slice(0, 4000))
       hops.push({ hop, status: 'final', latency_ms: llm.latencyMs })
-      return { ok: true, request_id: requestId, answer: String(call.final), hops }
+      return { ok: true, request_id: requestId, answer: finalText, hops }
     }
 
     const toolName = String(call.tool || '')
@@ -179,11 +187,15 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       // to read raw JSON dumps (it produced thin/truncated finals on
       // estate.coverage / github.repos scale payloads)
       let feed = resultJson
+      workerAnswer = null
       if (resultJson.length > 2000) {
         try {
-          feed = `[digest of ${resultJson.length} chars]\n` + (await synthesize(prompt, resultJson)).slice(0, MAX_RESULT)
+          const dig = await synthesize(prompt, resultJson)
+          feed = `[digest of ${resultJson.length} chars]\n` + dig.slice(0, MAX_RESULT)
+          workerAnswer = dig.slice(0, 4000)
         } catch { /* keep raw on worker failure */ }
       }
+      toolsExecuted++
       messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Tool result:\n${feed}` })
     } catch (e) {
       const rlat = Date.now() - t0
