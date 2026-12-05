@@ -90,6 +90,11 @@ const server = createServer(async (req: any, res: any) => {
       return json(res, 200, indexStats())
     }
 
+    if (req.method === 'GET' && p === '/estate/progress') {
+      const { getProgress } = await import('./indexer.ts')
+      return json(res, 200, { progress: getProgress() })
+    }
+
     // --- POST endpoints ---
     if (req.method === 'POST' && p.startsWith('/tool/')) {
       const name = decodeURIComponent(p.slice(6))

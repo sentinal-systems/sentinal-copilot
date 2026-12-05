@@ -84,12 +84,74 @@ export interface IndexStats {
   last_run: string
 }
 
+export interface IndexProgress {
+  phase: 'counting' | 'scanning' | 'done' | 'error'
+  root_alias?: string
+  root_index?: number
+  roots_total?: number
+  scanned: number
+  total_estimate: number
+  added: number
+  updated: number
+  unchanged: number
+  skipped_ext: number
+  files_per_sec: number
+  eta_s?: number
+  started_at: string
+  updated_at: string
+}
+
+function writeProgress(p: Partial<IndexProgress>) {
+  const row = db.prepare('SELECT value FROM index_meta WHERE key=?').get('index_progress') as any
+  const prev = row ? JSON.parse(row.value) : {}
+  const merged = { ...prev, ...p, updated_at: new Date().toISOString() }
+  db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run('index_progress', JSON.stringify(merged))
+}
+
+export function getProgress(): IndexProgress | null {
+  const r = db.prepare('SELECT value FROM index_meta WHERE key=?').get('index_progress') as any
+  return r ? JSON.parse(r.value) : null
+}
+
+// Fast count-only pass for progress estimation — same walk as the scan
+// (counts every file incl. ext-skipped, matching stats.scanned),
+// no stat/hash/snippet reads.
+async function countRoot(rootPath: string): Promise<number> {
+  let n = 0
+  for await (const _ of walk(rootPath)) n++
+  return n
+}
+
 export async function reindex(onProgress?: (msg: string) => void): Promise<IndexStats> {
   const t0 = Date.now()
   const stats: IndexStats = { roots: 0, scanned: 0, added: 0, updated: 0, unchanged: 0, skipped_ext: 0, removed: 0, duration_ms: 0, last_run: '' }
   const seen = new Set<string>()
+  const roots = estateRoots.roots as Root[]
 
-  for (const root of estateRoots.roots as Root[]) {
+  // Phase 1: total estimate. Reuse the last count if fresh (<24h) —
+  // estate size drifts slowly and the count pass costs ~1min on 400k files.
+  writeProgress({ phase: 'counting', scanned: 0, total_estimate: 0, added: 0, updated: 0, unchanged: 0, skipped_ext: 0, started_at: new Date().toISOString() })
+  const cached = db.prepare('SELECT value FROM index_meta WHERE key=?').get('last_total_estimate') as any
+  let estTotal = 0
+  const cachedEst = cached ? JSON.parse(cached.value) : null
+  const estFresh = cachedEst && Date.now() - new Date(cachedEst.at).getTime() < 24 * 3600 * 1000
+  if (estFresh) {
+    estTotal = cachedEst.value
+    onProgress?.(`using cached total estimate ${estTotal} (from ${cachedEst.at})`)
+  } else {
+    onProgress?.('estimating totals (count-only pass)')
+    for (const root of roots) {
+      estTotal += await countRoot(resolve(root.path))
+    }
+    db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+      .run('last_total_estimate', JSON.stringify({ value: estTotal, at: new Date().toISOString() }))
+  }
+
+  // Phase 2: real scan
+  let lastWrite = 0
+  for (let ri = 0; ri < roots.length; ri++) {
+    const root = roots[ri]
     stats.roots++
     const rootPath = resolve(root.path)
     onProgress?.(`scanning ${root.alias} (${rootPath})`)
@@ -104,19 +166,39 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
       const prev = getFile.get(p) as any
       if (prev && prev.mtime_ms === st.mtimeMs && prev.size_bytes === st.size) {
         stats.unchanged++
-        continue
+      } else {
+        const filename = basename(p)
+        const size = st.size
+        const doHash = size <= HASH_MAX
+        const sha256 = doHash ? await sha256File(p) : null
+        const snippet = await snippetFor(p, ext)
+
+        ftsDelete.run(p)
+        upsertFile.run(p, root.alias, filename, ext || null, size, st.mtimeMs, sha256, snippet)
+        ftsInsert.run(p, filename, `${root.alias}/${p}`, snippet || '')
+        if (prev) stats.updated++; else stats.added++
       }
 
-      const filename = basename(p)
-      const size = st.size
-      const doHash = size <= HASH_MAX
-      const sha256 = doHash ? await sha256File(p) : null
-      const snippet = await snippetFor(p, ext)
-
-      ftsDelete.run(p)
-      upsertFile.run(p, root.alias, filename, ext || null, size, st.mtimeMs, sha256, snippet)
-      ftsInsert.run(p, filename, `${root.alias}/${p}`, snippet || '')
-      if (prev) stats.updated++; else stats.added++
+      const now = Date.now()
+      if (now - lastWrite > 2000) {
+        lastWrite = now
+        const elapsed = (now - t0) / 1000
+        const rate = stats.scanned / Math.max(elapsed, 1)
+        writeProgress({
+          phase: 'scanning',
+          root_alias: root.alias,
+          root_index: ri + 1,
+          roots_total: roots.length,
+          scanned: stats.scanned,
+          total_estimate: estTotal,
+          added: stats.added,
+          updated: stats.updated,
+          unchanged: stats.unchanged,
+          skipped_ext: stats.skipped_ext,
+          files_per_sec: Math.round(rate),
+          eta_s: rate > 0 ? Math.round(Math.max(0, estTotal - stats.scanned) / rate) : undefined,
+        })
+      }
     }
   }
 
@@ -132,6 +214,7 @@ export async function reindex(onProgress?: (msg: string) => void): Promise<Index
 
   stats.duration_ms = Date.now() - t0
   stats.last_run = new Date().toISOString()
+  writeProgress({ phase: 'done', scanned: stats.scanned, total_estimate: estTotal, files_per_sec: stats.scanned / Math.max(stats.duration_ms / 1000, 1) })
   db.prepare('INSERT INTO index_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
     .run('last_reindex', JSON.stringify(stats))
   return stats

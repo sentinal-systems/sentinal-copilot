@@ -5,7 +5,9 @@
   ],
   "ignore_dirs": [
     ".git", "node_modules", "dist", "out", "release", "bin", "obj",
-    ".next", ".turbo", "coverage", "vps-backups", ".archive-sentinel-data"
+    ".next", ".turbo", "coverage", "vps-backups", ".archive-sentinel-data",
+    ".venv", "venv", "__pycache__", ".gradle", ".idea", ".vscode",
+    "target", "build", ".pio", ".pioenv", ".dart_tool", "Pods", ".vs"
   ],
   "ignore_ext": [
     ".exe", ".dll", ".so", ".dylib", ".zip", ".7z", ".tar", ".gz",

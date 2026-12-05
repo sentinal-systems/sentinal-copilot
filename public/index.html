@@ -26,6 +26,8 @@
   pre { background:#0d1117; border:1px solid var(--border); border-radius:6px; padding:8px; overflow:auto; max-height:280px; font-size:12px; white-space:pre-wrap; word-break:break-word; }
   .vram { height:8px; background:#0d1117; border:1px solid var(--border); border-radius:4px; overflow:hidden; margin-top:6px; }
   .vram > div { height:100%; background:var(--acc); transition:width .4s; }
+  .idxbar { height:10px; background:#0d1117; border:1px solid var(--border); border-radius:5px; overflow:hidden; margin-top:6px; }
+  .idxbar > div { height:100%; background:var(--ok); transition:width .5s; }
   .muted { color:var(--dim); font-size:12px; }
   .appr { border:1px solid var(--warn); border-radius:6px; padding:8px; margin-bottom:8px; }
   .hit { padding:6px 0; border-bottom:1px solid var(--border); font-size:12px; }
@@ -58,6 +60,9 @@
     <h2>GPU / Models</h2>
     <div id="gpuInfo" class="muted">…</div>
     <div class="vram"><div id="vramBar" style="width:0%"></div></div>
+    <h2 style="margin-top:14px">Estate index</h2>
+    <div class="idxbar"><div id="idxBar" style="width:0%"></div></div>
+    <div id="idxInfo" class="muted" style="margin-top:4px">…</div>
     <h2 style="margin-top:14px">Pending approvals <span class="tag" id="apprCount"></span></h2>
     <div id="approvals"><span class="muted">none</span></div>
     <h2 style="margin-top:14px">Audit feed</h2>
@@ -80,9 +85,9 @@ async function refresh() {
     $('modelInfo').textContent = `router:${o.roles?.router||'?'} worker:${o.roles?.worker||'?'} · loaded: ${loaded}`
     const totalVram = (o.loaded || []).reduce((a,m)=>a+(m.size_vram||0),0)
     $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
-    $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files?.files ?? '?'} files`
+    $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files ?? '?'} files${s.index?.last ? ' · last scan ' + s.index.last.last_run.slice(0,19) : ' · indexing…'}`
     $('apprCount').textContent = s.pending_approvals ? `(${s.pending_approvals})` : ''
-    loadApprovals(); loadAudit()
+    loadApprovals(); loadAudit(); loadIndexProgress()
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
@@ -113,6 +118,28 @@ async function loadApprovals() {
 async function resolve(id, decision) {
   await fetch(`/approvals/${id}/resolve`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({decision})})
   refresh()
+}
+async function loadIndexProgress() {
+  try {
+    const r = await fetch('/estate/progress').then(j)
+    const p = r.progress
+    if (!p) { $('idxInfo').textContent = 'no index run recorded'; $('idxBar').style.width='0%'; return }
+    const fresh = (Date.now() - new Date(p.updated_at).getTime()) < 30000
+    if (p.phase === 'done') {
+      $('idxBar').style.width = '100%'
+      $('idxInfo').textContent = `complete — ${p.scanned} files @ ~${Math.round(p.files_per_sec)} files/s`
+    } else if (p.phase === 'scanning' && fresh) {
+      const pct = p.total_estimate ? Math.min(100, p.scanned / p.total_estimate * 100) : 0
+      $('idxBar').style.width = pct + '%'
+      const eta = p.eta_s != null ? ` · ETA ~${Math.floor(p.eta_s/60)}m${p.eta_s%60}s` : ''
+      $('idxInfo').textContent = `${p.root_alias} (${p.root_index}/${p.roots_total}) — ${p.scanned.toLocaleString()} / ~${p.total_estimate.toLocaleString()} · ${p.files_per_sec}/s${eta} · +${p.added} new ${p.updated} upd ${p.unchanged} same`
+    } else if (p.phase === 'counting') {
+      $('idxInfo').textContent = 'estimating totals…'
+    } else {
+      $('idxInfo').textContent = `last run: ${p.phase} (${p.scanned} files)`
+      $('idxBar').style.width = p.phase === 'done' ? '100%' : '0%'
+    }
+  } catch(e) { $('idxInfo').textContent = 'progress unavailable' }
 }
 async function loadAudit() {
   const r = await fetch('/audit?limit=12').then(j)
