@@ -15,7 +15,7 @@ import { db, config } from './db.ts'
 import { loadManifests, tools, getTool, executeTool, setAirgap, restoreAirgap } from './tools.ts'
 import { dispatch } from './dispatch.ts'
 import { ollamaStatus } from './ollama.ts'
-import { findFiles, indexStats, reindex } from './indexer.ts'
+import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath } from './indexer.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
@@ -26,6 +26,10 @@ loadManifests()
 
 const startedAt = Date.now()
 let reindexRunning = false
+
+function readJsonBom(p: string, fb: any) {
+  try { return JSON.parse(readFileSync(p, 'utf8').replace(/^﻿/, '')) } catch { return fb }
+}
 
 function json(res: any, code: number, obj: unknown) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -103,6 +107,52 @@ const server = createServer(async (req: any, res: any) => {
           }
         }),
       })
+    }
+
+    if (req.method === 'GET' && p === '/ops/summary') {
+      const ents = await loadEntityPaths()
+      const status = readJsonBom(resolve(root, '..', 'sentinal-ops', 'status', 'status.json'), {})
+      const atlas = readJsonBom(resolve(root, '..', 'sentinal-ops-atlas', 'latest.json'), {})
+      const byState: Record<string, number> = {}, byLane: Record<string, number> = {}, byFile: Record<string, number> = {}
+      for (const e of ents) {
+        byState[e.state || '?'] = (byState[e.state || '?'] || 0) + 1
+        byLane[e.lane || '?'] = (byLane[e.lane || '?'] || 0) + 1
+        const f = (e.registry_file || '?').replace(/\.json$/, '')
+        byFile[f] = (byFile[f] || 0) + 1
+      }
+      return json(res, 200, {
+        entities: ents.length, by_state: byState, by_lane: byLane, by_registry_file: byFile,
+        queue_open: status.queue_open ?? null, violations: status.violations ?? null,
+        unverifiable: status.unverifiable ?? null, findings: (status.findings || []).length,
+        status_generated: status.generated_utc ?? null,
+        atlas_generated: atlas.generated_utc ?? null, atlas_entities: atlas.entities ?? null,
+        atlas_files: atlas.total_files ?? null, atlas_bytes: atlas.total_bytes ?? null,
+      })
+    }
+
+    if (req.method === 'GET' && p === '/ops/entities') {
+      const ents = await loadEntityPaths()
+      const atlas = readJsonBom(resolve(root, '..', 'sentinal-ops-atlas', 'latest.json'), {})
+      const atlasById = new Map((atlas.rows || []).map((r: any) => [r.id, r]))
+      const state = url.searchParams.get('state') || ''
+      const file = (url.searchParams.get('file') || '').replace(/\.json$/, '')
+      const q = (url.searchParams.get('q') || '').toLowerCase()
+      const rows = ents
+        .filter((e) => (!state || e.state === state) && (!file || (e.registry_file || '').replace(/\.json$/, '') === file)
+          && (!q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q)))
+        .map((e) => {
+          const at = atlasById.get(e.id)
+          const af = at?.files ?? null
+          const idx = filesUnderPath(e.path)
+          return {
+            id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
+            registry_file: e.registry_file, path: e.path,
+            indexed_files: idx, atlas_files: af,
+            drift_pct: af ? Math.round(((idx - af) / af) * 100) : null,
+          }
+        })
+        .sort((a, b) => a.id.localeCompare(b.id))
+      return json(res, 200, { count: rows.length, entities: rows })
     }
 
     if (req.method === 'GET' && p === '/estate/stats') {

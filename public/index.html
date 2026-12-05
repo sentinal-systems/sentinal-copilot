@@ -69,6 +69,17 @@
     <h2 style="margin-top:14px">Audit feed</h2>
     <pre id="audit">—</pre>
   </section>
+  <section style="grid-column: 1 / -1">
+    <h2>Ops &amp; Atlas registry</h2>
+    <div id="opsSummary" class="muted">…</div>
+    <div class="row" style="margin-top:8px">
+      <select id="opsState" style="max-width:160px"><option value="">all states</option></select>
+      <select id="opsFile" style="max-width:180px"><option value="">all registry files</option></select>
+      <input id="opsQ" placeholder="filter id / name">
+      <button onclick="loadOpsEntities()">Load entities</button>
+    </div>
+    <div id="opsEntities" style="max-height:340px;overflow:auto"></div>
+  </section>
 </main>
 <script>
 const $ = (id) => document.getElementById(id)
@@ -88,7 +99,7 @@ async function refresh() {
     $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
     $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files ?? '?'} files${s.index?.last ? ' · last scan ' + s.index.last.last_run.slice(0,19) : ' · indexing…'}`
     $('apprCount').textContent = s.pending_approvals ? `(${s.pending_approvals})` : ''
-    loadApprovals(); loadAudit(); loadIndexProgress()
+    loadApprovals(); loadAudit(); loadIndexProgress(); loadOpsSummary()
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
@@ -168,6 +179,32 @@ async function loadIndexProgress() {
       $('idxBar').style.width = p.phase === 'done' ? '100%' : '0%'
     }
   } catch(e) { $('idxInfo').textContent = 'progress unavailable' }
+}
+async function loadOpsSummary() {
+  try {
+    const r = await fetch('/ops/summary').then(j)
+    const st = r.by_state ? Object.entries(r.by_state).map(([k,v])=>`${k}:${v}`).join(' ') : ''
+    const ln = r.by_lane ? Object.entries(r.by_lane).map(([k,v])=>`${k}:${v}`).join(' ') : ''
+    $('opsSummary').innerHTML =
+      `entities <b>${r.entities}</b> · states ${st} · lanes ${ln}<br>` +
+      `ops status: queue ${r.queue_open} · violations ${r.violations} · unverifiable ${r.unverifiable} · findings ${r.findings} (${(r.status_generated||'').slice(0,10)}) · ` +
+      `atlas: ${r.atlas_entities} entities / ${(r.atlas_files/1000).toFixed(0)}k files / ${(r.atlas_bytes/1e9).toFixed(1)}GB (${(r.atlas_generated||'').slice(0,10)})`
+    const fill = (id, obj) => { const s=$(id); const cur=s.value; s.innerHTML='<option value="">'+(id==='opsState'?'all states':'all registry files')+'</option>'+(obj?Object.keys(obj).sort().map(k=>`<option ${k===cur?'selected':''}>${k}</option>`).join(''):''); }
+    fill('opsState', r.by_state); fill('opsFile', r.by_registry_file)
+  } catch(e) { $('opsSummary').textContent = 'ops summary unavailable' }
+}
+async function loadOpsEntities() {
+  const params = new URLSearchParams()
+  if ($('opsState').value) params.set('state', $('opsState').value)
+  if ($('opsFile').value) params.set('file', $('opsFile').value)
+  if ($('opsQ').value.trim()) params.set('q', $('opsQ').value.trim())
+  $('opsEntities').innerHTML = '<span class="muted">loading…</span>'
+  const r = await fetch('/ops/entities?' + params).then(j)
+  $('opsEntities').innerHTML = (r.entities||[]).map(e => {
+    const d = e.drift_pct
+    const dc = d==null ? 'var(--dim)' : Math.abs(d)<=3 ? 'var(--ok)' : d>0 ? 'var(--warn)' : 'var(--bad)'
+    return `<div class="hit"><span class="p">${e.id}</span> <span class="tag">${e.state||'?'} · ${e.lane||'?'} · ${e.registry_file||'?'} · idx ${e.indexed_files.toLocaleString()} / atlas ${e.atlas_files??'—'} · <span style="color:${dc}">${d==null?'—':d+'%'}</span></span><br><span class="muted">${e.path}</span></div>`
+  }).join('') || '<span class="muted">no entities</span>'
 }
 async function loadAudit() {
   const r = await fetch('/audit?limit=12').then(j)
