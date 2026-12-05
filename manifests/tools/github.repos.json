@@ -7,7 +7,7 @@
   "input_schema": {
     "type": "object",
     "properties": {
-      "q": { "type": "string", "description": "Optional substring filter on name or description" },
+      "q": { "type": "string", "description": "Optional keyword filter on repo name/description — only set when the user names a specific repo or topic (e.g. 'sentinal'). Omit for questions like 'which repos have no local checkout' — the gaps/remote_only fields already answer those." },
       "owner": { "type": "string", "description": "Optional owner filter e.g. sentinal-systems or harrythebear18-lab" }
     },
     "required": [],

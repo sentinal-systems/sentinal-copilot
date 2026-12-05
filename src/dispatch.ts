@@ -52,7 +52,7 @@ function systemPrompt(): string {
     '- index-vs-atlas/ops coverage, drift, "what is missing" -> estate.coverage',
     '- WHY coverage diverged (stale atlas vs real churn) -> estate.drift',
     '- find files by name/content -> estate.find (use 1-3 keywords, not sentences)',
-    '- github repos, remote-only, clones -> github.repos',
+    '- github repos, remote-only, clones -> github.repos (omit q unless user names a specific repo)',
     '- read file contents -> fs.read_snippet with an exact absolute path',
     'Routing examples:',
     'Q: how much VRAM is free? -> {"tool":"copilot.status","args":{}}',
@@ -175,7 +175,16 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
         .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'executed', rlat, resultJson)
       hops.push({ hop, tool: toolName, status: 'executed', latency_ms: rlat })
-      messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Tool result:\n${resultJson}` })
+      // large results: worker-tier digests them so the 3B router never has
+      // to read raw JSON dumps (it produced thin/truncated finals on
+      // estate.coverage / github.repos scale payloads)
+      let feed = resultJson
+      if (resultJson.length > 2000) {
+        try {
+          feed = `[digest of ${resultJson.length} chars]\n` + (await synthesize(prompt, resultJson)).slice(0, MAX_RESULT)
+        } catch { /* keep raw on worker failure */ }
+      }
+      messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Tool result:\n${feed}` })
     } catch (e) {
       const rlat = Date.now() - t0
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')

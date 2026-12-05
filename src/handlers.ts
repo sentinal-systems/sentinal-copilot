@@ -443,6 +443,22 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
   const q = String(args.q || '').toLowerCase()
   if (q) repos = repos.filter((r: any) => r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q))
   if (args.owner) repos = repos.filter((r: any) => r.owner === args.owner || r.full_name.startsWith(args.owner + '/'))
+  // small routers over-apply q with natural-language phrases; an empty
+  // filtered result is more often a bad arg than a true "no matches"
+  let filterMiss = false
+  if (repos.length === 0 && q) {
+    filterMiss = true
+    repos = data.repos.map((r: any) => {
+      const local = localRepos.get(r.full_name.toLowerCase())
+      return {
+        ...r,
+        entity_id: local?.entity_id || entityByDir.get(normRepoName(r.name)) || null,
+        local_checkout: !!local || localDirs.has(normRepoName(r.name)),
+        local_path: local?.path || null,
+      }
+    })
+    if (args.owner) repos = repos.filter((r: any) => r.owner === args.owner || r.full_name.startsWith(args.owner + '/'))
+  }
   // ops/atlas are the source of truth: a repo the registry doesn't know
   // and this PC doesn't have checked out is a genuine estate gap.
   const gaps = repos.filter((r: any) => !r.entity_id || !r.local_checkout)
@@ -450,6 +466,7 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
     github_user: data.user,
     fetched_at: data.fetched_at,
     total: repos.length,
+    filter_miss: filterMiss || undefined,
     remote_only: repos.filter((r: any) => !r.local_checkout).length,
     unregistered: repos.filter((r: any) => !r.entity_id).length,
     gaps: gaps.slice(0, 60).map((r: any) => ({
