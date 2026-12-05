@@ -33,6 +33,15 @@
   .hit { padding:6px 0; border-bottom:1px solid var(--border); font-size:12px; }
   .hit .p { color:var(--acc); }
   .tag { font-size:11px; color:var(--dim); }
+  .opsboard { display:flex; gap:8px; overflow-x:auto; padding:8px 2px; align-items:flex-start; }
+  .opscol { flex:1; min-width:180px; background:#0b1220; border:1px solid var(--border); border-radius:6px; padding:6px; }
+  .opscol h4 { margin:2px 4px 6px; font-size:10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .opchip { background:#111a2a; border:1px solid #22304a; border-left:3px solid #8b98a9; border-radius:4px; padding:4px 6px; margin-bottom:5px; font-size:11px; cursor:pointer; }
+  .opchip:hover { background:#16203a; }
+  .opchip .bdg { display:inline-block; background:#0b1220; border:1px solid #2c3a55; border-radius:3px; padding:0 3px; margin-left:3px; font-size:9px; color:var(--dim); }
+  .opchip .bdg.q { color:var(--acc); border-color:var(--acc); }
+  .opchip .bdg.bad { color:var(--bad); border-color:var(--bad); }
+  .opdet { background:#0b1220; border:1px solid var(--border); border-radius:6px; padding:8px 10px; margin-top:6px; font-size:12px; line-height:1.5; }
 </style>
 </head>
 <body>
@@ -73,10 +82,6 @@
     <h2>Ops &amp; Atlas registry</h2>
     <div id="opsSummary" class="muted">…</div>
     <div id="proactiveOut" style="margin-top:6px"></div>
-    <div class="row" style="margin-top:8px">
-      <button id="tmModeStorage" onclick="tmSetMode('storage')" style="border-color:var(--acc,#6db6ff)">storage lens</button>
-      <button id="tmModeOps" onclick="tmSetMode('ops')">ops lens</button>
-    </div>
     <canvas id="moire" width="1280" height="300" style="width:100%;height:300px;display:block;background:#070b12;border:1px solid var(--border);border-radius:6px;margin-top:8px;cursor:crosshair"></canvas>
     <div id="tmBread" class="muted" style="font-size:11px;margin-top:4px"></div>
     <div id="moireReadout" class="muted" style="font-size:11px;margin-top:2px">treemap — click a tile to descend · fill = state · border = drift · hover for detail</div>
@@ -107,6 +112,8 @@
       <input id="opsQ" placeholder="filter id / name">
       <button onclick="loadOpsEntities()">Load entities</button>
     </div>
+    <div id="opsBoard" class="opsboard"></div>
+    <div id="opsDetail" class="opdet muted" style="display:none"></div>
     <div id="opsEntities" style="max-height:340px;overflow:auto"></div>
   </section>
 </main>
@@ -273,18 +280,10 @@ async function loadOpsSummary() {
 // Level 0 = registry entities (state fill, drift border, atlas counts).
 // Click a tile to descend into its subdirectories (/estate/tree), breadcrumb
 // to ascend. '(root)' buckets and leaves are selectable, not expandable.
-let tmItems = [], tmHover = -1, tmSel = -1, tmStack = [], tmMode = 'storage', tmLens = null
+let tmItems = [], tmHover = -1, tmSel = -1, tmStack = []
 const MOIRE_STATE_COLOR = { released:'#5ef0a0', product:'#6db6ff', pipeline:'#b48cff', 'r-d':'#8b98a9', spike:'#8b98a9', archived:'#4a5568' }
 const LANE_COLOR = { product:'#59d0c0', pipeline:'#b48cff', 'r-d':'#6f9fff', infra:'#f0a35e', 'private-rd':'#e0708a', archived:'#4a5568' }
-const TM_DEFAULT = 'treemap — click to descend · storage: fill=state, border=drift · ops: fill=lane, border=health · hover for detail'
-
-function tmSetMode(m) {
-  tmMode = m
-  $('tmModeStorage').style.borderColor = m === 'storage' ? 'var(--acc,#6db6ff)' : ''
-  $('tmModeOps').style.borderColor = m === 'ops' ? 'var(--acc,#6db6ff)' : ''
-  tmLoadLevel()
-}
-window.tmSetMode = tmSetMode
+const TM_DEFAULT = 'atlas treemap — click to descend · fill = state · border = index-vs-atlas drift · hover for detail'
 const fmtK = (n) => n==null ? '—' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n)
 const fmtB = (n) => n==null ? '' : n>=1e9 ? (n/1e9).toFixed(1)+'GB' : n>=1e6 ? (n/1e6).toFixed(1)+'MB' : n>=1e3 ? (n/1e3).toFixed(0)+'KB' : n+'B'
 
@@ -308,29 +307,17 @@ async function tmLoadLevel() {
   const top = tmStack.length === 0
   try {
     if (top) {
-      // entities first — render immediately; lens lands whenever it lands
-      // (first /ops/lens call can take ~30s: it scans local git remotes)
       const r = await fetch('/ops/entities').then(j)
-      const le = tmLens?.entities || {}
       tmItems = (r.entities || [])
         .filter(e => (e.indexed_files || 0) + (e.atlas_files || 0) > 0)
         .map(e => ({
           label: e.id, sub: e.name, count: e.indexed_files, atlas: e.atlas_files,
           bytes: null, drift: e.drift_pct, state: e.state, lane: e.lane,
-          cluster: e.cluster, next_gate: e.next_gate, repos: e.repos, lens: le[e.id] || null,
+          cluster: e.cluster, next_gate: e.next_gate, repos: e.repos,
           entity: e,
           path: e.path, expandable: true, _v: Math.log1p(Math.max(e.indexed_files||0, e.atlas_files||0, 1)),
         }))
         .sort((a,b) => b._v - a._v)
-      tmHover = tmSel = -1
-      tmDraw()
-      fetch('/ops/lens').then(j => {
-        tmLens = j
-        const le2 = j.entities || {}
-        for (const t of tmItems) if (t.entity) t.lens = le2[t.label] || null
-        tmDraw()
-      }).catch(() => {})
-      return
     } else {
       const cur = tmStack[tmStack.length-1]
       const r = await fetch('/estate/tree?path=' + encodeURIComponent(cur.path)).then(j)
@@ -381,44 +368,21 @@ function tmDraw() {
   for (const t of tmItems) {
     const r = t._r; if (!r) continue
     const isEnt = tmStack.length === 0
-    const opsMode = isEnt && tmMode === 'ops'
+    ctx.fillStyle = isEnt ? (MOIRE_STATE_COLOR[t.state] || '#8b98a9') + '2e' : '#26314acc'
     let bc = '#3a4a6a'
-    if (isEnt && opsMode) {
-      ctx.fillStyle = (LANE_COLOR[t.lane] || '#8b98a9') + '55'
-      const w = t.lens?.worst_finding || 0
-      bc = w >= 3 ? '#d84f5f' : w === 2 ? '#e08a3c' : w === 1 ? '#d8a13c' : (LANE_COLOR[t.lane] || '#8b98a9')
-    } else {
-      ctx.fillStyle = isEnt ? (MOIRE_STATE_COLOR[t.state] || '#8b98a9') + '2e' : '#26314acc'
-      if (isEnt && t.drift != null) {
-        const d = t.drift
-        bc = Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? '#d8a13c' : '#d84f5f'
-      }
+    if (isEnt && t.drift != null) {
+      const d = t.drift
+      bc = Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? '#d8a13c' : '#d84f5f'
     }
     ctx.fillRect(r.x, r.y, r.w, r.h)
     ctx.strokeStyle = bc; ctx.lineWidth = (t === tmItems[tmHover] || t === tmItems[tmSel]) ? 2.5 : 1.1
     ctx.strokeRect(r.x+0.5, r.y+0.5, r.w-1, r.h-1)
-    // ops badges: queue rank, remote repos, finding count
-    if (opsMode && t.lens && r.w > 34 && r.h > 26) {
-      ctx.font = '8px monospace'; ctx.textAlign = 'left'
-      let bx = r.x + 4, by = r.y + r.h - 4
-      const badges = []
-      if (t.lens.queue?.rank != null) badges.push(`Q${t.lens.queue.rank}`)
-      if (t.lens.remote_repos) badges.push(`GH${t.lens.remote_repos}`)
-      if (t.lens.findings?.length) badges.push(`!${t.lens.findings.length}`)
-      for (const b of badges) {
-        const wpx = ctx.measureText(b).width + 4
-        ctx.fillStyle = '#0b1220cc'; ctx.fillRect(bx, by - 8, wpx, 9)
-        ctx.fillStyle = bc === '#2c3a55' ? '#8b98a9' : bc
-        ctx.fillText(b, bx + 2, by)
-        bx += wpx + 2
-      }
-    }
     const narrow = r.w <= 74 && r.h > 90 && r.w > 22
     if ((r.w > 74 && r.h > 30) || narrow) {
       ctx.fillStyle = '#e8eef7'
       const label = t.label.length > 16 ? t.label.slice(0,15)+'…' : t.label
-      const meta = opsMode ? `${t.state||'?'}·${t.lane||'?'} · ${fmtK(t.count)}` : isEnt ? `${fmtK(t.count)} idx · ${fmtK(t.atlas)} atlas` : `${fmtK(t.count)} files${t.bytes? ' · '+fmtB(t.bytes):''}`
-      const dr = isEnt && !opsMode && t.drift != null && Math.abs(t.drift) > 3 ? ` · ${t.drift>0?'+':''}${t.drift}%` : ''
+      const meta = isEnt ? `${fmtK(t.count)} idx · ${fmtK(t.atlas)} atlas` : `${fmtK(t.count)} files${t.bytes? ' · '+fmtB(t.bytes):''}`
+      const dr = isEnt && t.drift != null && Math.abs(t.drift) > 3 ? ` · ${t.drift>0?'+':''}${t.drift}%` : ''
       if (narrow) {
         ctx.save(); ctx.translate(r.x + r.w/2, r.y + r.h - 6); ctx.rotate(-Math.PI/2)
         ctx.font = '600 10px monospace'; ctx.textAlign = 'left'
@@ -441,16 +405,7 @@ function tmDraw() {
   const t = tmHover >= 0 ? tmItems[tmHover] : (tmSel >= 0 ? tmItems[tmSel] : null)
   if (!t) { $('moireReadout').innerHTML = TM_DEFAULT; return }
   let html = `<b>${escapeHtml(t.label)}</b>${t.sub ? ' · ' + escapeHtml(t.sub) : ''}`
-  if (tmStack.length === 0 && tmMode === 'ops') {
-    const L = t.lens || {}
-    const repoNames = t.repos ? Object.values(t.repos).filter(Boolean).join(', ') : ''
-    html += ` · <b>${t.state||'?'}</b>/${t.lane||'?'}${t.cluster ? ' · ' + t.cluster : ''} · ${'★'.repeat(t.entity?.maturity || t.maturity || 0) || '—'}`
-    if (t.next_gate) html += `<br><span class="muted">next: ${escapeHtml(String(t.next_gate).slice(0, 110))}</span>`
-    if (L.queue) html += `<br><span class="muted">queue #${L.queue.rank}: ${escapeHtml(String(L.queue.item||'').slice(0, 90))}</span>`
-    for (const f of (L.findings || []).slice(0, 3)) html += `<br><span class="muted">⚠ ${escapeHtml(String(f.msg||'').slice(0, 90))}</span>`
-    if (L.remote_repos) html += `<br><span class="muted">${L.remote_repos} remote-only github repo(s)${repoNames ? ' · ' + escapeHtml(repoNames) : ''}</span>`
-    html += `<br><span class="muted">${(t.count||0).toLocaleString()} files · drift ${t.drift != null ? (t.drift>0?'+':'')+t.drift+'%' : 'n/a'}</span>`
-  } else if (tmStack.length === 0) {
+  if (tmStack.length === 0) {
     html += ` · ${t.state||'?'} — indexed <b>${(t.count||0).toLocaleString()}</b> vs atlas <b>${(t.atlas||0).toLocaleString()}</b>` +
       (t.drift != null ? ` · drift <b style="color:${Math.abs(t.drift)>3?'var(--bad)':'var(--ok)'}">${t.drift>0?'+':''}${t.drift}%</b>` : ' · no atlas row')
   } else {
@@ -483,6 +438,67 @@ $('moire').addEventListener('click', (ev) => {
 })
 tmLoadLevel()
 setInterval(() => { if (tmStack.length === 0) tmLoadLevel() }, 60000)
+loadOpsBoard(); setInterval(loadOpsBoard, 60000)
+
+// --- ops board: state columns of entity chips (ops-native view) ---
+const OPS_STATE_ORDER = ['product','pipeline','r-d','spike','released','archived']
+let opsBoardData = null
+
+async function loadOpsBoard() {
+  try {
+    const [r, lens] = await Promise.all([
+      fetch('/ops/entities').then(j),
+      fetch('/ops/lens').then(j).catch(() => null),
+    ])
+    opsBoardData = { entities: r.entities || [], lens: lens?.entities || {} }
+    renderOpsBoard()
+  } catch(e) { $('opsBoard').innerHTML = '<span class="muted">ops board unavailable</span>' }
+}
+
+function renderOpsBoard() {
+  if (!opsBoardData) return
+  const byState = {}
+  for (const e of opsBoardData.entities) (byState[e.state || '?'] ||= []).push(e)
+  const states = [...OPS_STATE_ORDER.filter(s => byState[s]), ...Object.keys(byState).filter(s => !OPS_STATE_ORDER.includes(s)).sort()]
+  $('opsBoard').innerHTML = states.map(s => {
+    const ents = byState[s].sort((a,b) => {
+      const qa = opsBoardData.lens[a.id]?.queue?.rank ?? 999, qb = opsBoardData.lens[b.id]?.queue?.rank ?? 999
+      return qa - qb || (b.maturity||0) - (a.maturity||0) || a.id.localeCompare(b.id)
+    })
+    return `<div class="opscol"><h4>${s} · ${ents.length}</h4>` + ents.map(e => {
+      const L = opsBoardData.lens[e.id] || {}
+      const badges = []
+      if (L.queue?.rank != null) badges.push(`<span class="bdg q">Q${L.queue.rank}</span>`)
+      if (L.remote_repos) badges.push(`<span class="bdg">GH${L.remote_repos}</span>`)
+      if (L.findings?.length) badges.push(`<span class="bdg ${L.worst_finding >= 3 ? 'bad' : ''}">!${L.findings.length}</span>`)
+      if (e.drift_pct != null && Math.abs(e.drift_pct) > 3) badges.push(`<span class="bdg">${e.drift_pct > 0 ? '+' : ''}${e.drift_pct}%</span>`)
+      return `<div class="opchip" style="border-left-color:${LANE_COLOR[e.lane] || '#8b98a9'}" onclick="opsPick('${e.id}')">
+        <b>${escapeHtml(e.id)}</b> <span class="tag">${'★'.repeat(e.maturity || 0)}</span>${badges.join('')}
+        <div class="meta" style="color:#9fb0c8;font-size:10px">${fmtK(e.indexed_files)} files${e.cluster ? ' · ' + escapeHtml(e.cluster) : ''}</div>
+      </div>`
+    }).join('') + '</div>'
+  }).join('')
+}
+
+function opsPick(id) {
+  const e = (opsBoardData?.entities || []).find(x => x.id === id)
+  if (!e) return
+  const L = opsBoardData?.lens?.[id] || {}
+  const esc = escapeHtml
+  const repoNames = e.repos ? Object.values(e.repos).filter(Boolean).join(', ') : ''
+  $('opsDetail').style.display = 'block'
+  $('opsDetail').innerHTML =
+    `<b>${esc(e.name || e.id)}</b> · ${e.id} · <b>${e.state}</b>/${e.lane || '?'}${e.cluster ? ' · ' + esc(e.cluster) : ''} · ${'★'.repeat(e.maturity || 0)}` +
+    (e.registry_file ? ` <span class="tag">(${esc(e.registry_file)})</span>` : '') + '<br>' +
+    (e.next_gate ? `<span class="muted">next: ${esc(String(e.next_gate).slice(0, 160))}</span><br>` : '') +
+    (repoNames ? `<span class="muted">repos: ${esc(repoNames)}</span><br>` : '') +
+    (L.queue ? `<span class="muted">queue #${L.queue.rank} (${esc(L.queue.state || 'open')}): ${esc(String(L.queue.item || '').slice(0, 140))}</span><br>` : '') +
+    (L.findings || []).slice(0, 4).map(f => `<span class="muted">⚠ ${esc(String(f.msg || '').slice(0, 120))}</span><br>`).join('') +
+    (L.remote_repos ? `<span class="muted">${L.remote_repos} remote-only github repo(s)</span><br>` : '') +
+    `<span class="muted">${(e.indexed_files || 0).toLocaleString()} indexed vs ${(e.atlas_files ?? '—')} atlas` +
+    (e.drift_pct != null ? ` · drift ${e.drift_pct > 0 ? '+' : ''}${e.drift_pct}%` : '') + ` · ${esc(e.path || '')}</span>`
+}
+window.opsPick = opsPick
 
 async function loadProactive() {
   try {
