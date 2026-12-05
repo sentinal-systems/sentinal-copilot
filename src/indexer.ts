@@ -321,6 +321,48 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
   return list
 }
 
+// Registry-declared GitHub repos → entity. Entities declare their remotes in
+// `repos.{dev,public,sdk}`; this resolves remote-only repos (no local checkout)
+// back to their entity. First declaration wins on collision.
+let _repoMapCache: { at: number; map: Map<string, string> } | null = null
+
+export async function loadDeclaredRepoMap(): Promise<Map<string, string>> {
+  if (_repoMapCache && Date.now() - _repoMapCache.at < 60_000) return _repoMapCache.map
+  // repo name -> claimant entities; collisions resolved by rank:
+  // product/pipeline lanes own their release repos, archived entities never win
+  const claimants = new Map<string, { id: string; rank: number; order: number }[]>()
+  let order = 0
+  const rankOf = (e: any) =>
+    ({ released: 0, product: 1, pipeline: 2, 'r-d': 3, spike: 3, archived: 4 } as any)[e?.state] ?? 3
+  try {
+    for (const f of await readdir(OPS_REGISTRY)) {
+      if (!f.endsWith('.json')) continue
+      try {
+        const d = JSON.parse(await readFile(join(OPS_REGISTRY, f), 'utf8'))
+        const arr = Array.isArray(d) ? d : (d.entities || Object.values(d))
+        for (const e of arr as any[]) {
+          if (!e?.id || !e?.repos) continue
+          for (const v of Object.values(e.repos)) {
+            if (typeof v === 'string' && v.trim()) {
+              const key = v.trim().toLowerCase()
+              const list = claimants.get(key) || []
+              list.push({ id: e.id, rank: rankOf(e), order: order++ })
+              claimants.set(key, list)
+            }
+          }
+        }
+      } catch { /* skip malformed registry file */ }
+    }
+  } catch { /* registry absent */ }
+  const map = new Map<string, string>()
+  for (const [key, list] of claimants) {
+    list.sort((a, b) => a.rank - b.rank || a.order - b.order)
+    map.set(key, list[0].id)
+  }
+  _repoMapCache = { at: Date.now(), map }
+  return map
+}
+
 // Tag every row by entity local_path prefix. Pure path math — no file I/O.
 export async function backfillEntityTags(): Promise<{ tagged: number; entities: number }> {
   const ents = await loadEntityPaths()

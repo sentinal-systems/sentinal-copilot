@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { open, rename, mkdir, stat } from 'node:fs/promises'
 import { dirname, resolve, sep, basename } from 'node:path'
 import { config, db } from './db.ts'
-import { findFiles, entityForPath, loadEntityPaths, filesUnderPath, newestMtimeUnderPath } from './indexer.ts'
+import { findFiles, entityForPath, loadEntityPaths, loadDeclaredRepoMap, filesUnderPath, newestMtimeUnderPath } from './indexer.ts'
 import { ollamaStatus } from './ollama.ts'
 
 const execFileP = promisify(execFile)
@@ -420,7 +420,10 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
   // local repo's origin remote URL; fall back to dir-name/entity matching
   const localRepos = await localGitRepos()
   const ents = await loadEntityPaths()
+  const declaredRepos = await loadDeclaredRepoMap()
   const entityByDir = new Map(ents.map((e) => [normRepoName(e.path.split(/[\\/]/).pop() || ''), e.id]))
+  const resolveEntity = (r: any, local: any) =>
+    local?.entity_id || declaredRepos.get(String(r.name).toLowerCase()) || entityByDir.get(normRepoName(r.name)) || null
   const { readdir } = await import('node:fs/promises')
   const { estateRoots } = await import('./db.ts')
   const localDirs = new Set<string>()
@@ -435,7 +438,7 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
     const local = localRepos.get(r.full_name.toLowerCase())
     return {
       ...r,
-      entity_id: local?.entity_id || entityByDir.get(normRepoName(r.name)) || null,
+      entity_id: resolveEntity(r, local),
       local_checkout: !!local || localDirs.has(normRepoName(r.name)),
       local_path: local?.path || null,
     }
@@ -452,7 +455,7 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
       const local = localRepos.get(r.full_name.toLowerCase())
       return {
         ...r,
-        entity_id: local?.entity_id || entityByDir.get(normRepoName(r.name)) || null,
+        entity_id: resolveEntity(r, local),
         local_checkout: !!local || localDirs.has(normRepoName(r.name)),
         local_path: local?.path || null,
       }
