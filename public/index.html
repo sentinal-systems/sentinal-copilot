@@ -46,10 +46,11 @@
 <main>
   <section>
     <h2>Dispatch (natural language)</h2>
-    <div class="row"><input id="prompt" placeholder="e.g. is the archive-sentinel repo dirty? what models are loaded?"></div>
+    <div class="row"><input id="prompt" placeholder="e.g. is the archive-sentinel repo dirty? what models are loaded?"><button id="micBtn" title="Voice input">🎙</button><button id="ttsBtn" title="Speak answers">🔊</button></div>
     <div class="row">
       <button onclick="dispatch()">Run</button>
       <label class="muted"><input type="checkbox" id="confirm"> confirm T2</label>
+      <label class="muted"><input type="checkbox" id="speak"> speak replies</label>
     </div>
     <pre id="dispatchOut">—</pre>
     <h2 style="margin-top:14px">Estate search</h2>
@@ -91,12 +92,39 @@ async function refresh() {
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
+// --- voice I/O (browser APIs; see note: webkitSpeechRecognition may use
+//     Google's service in Chrome — for true offline STT wire whisper.cpp later) ---
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition
+let recog = null, listening = false
+if (SR) {
+  recog = new SR()
+  recog.lang = 'en-GB'; recog.interimResults = false; recog.maxAlternatives = 1
+  recog.onresult = (e) => { $('prompt').value = e.results[0][0].transcript; listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor=''; }
+  recog.onend = () => { listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor=''; }
+  recog.onerror = () => { listening=false; $('micBtn').textContent='🎙'; $('micBtn').style.borderColor=''; }
+  $('micBtn').onclick = () => {
+    if (listening) { recog.stop(); return }
+    try { recog.start(); listening=true; $('micBtn').textContent='⏺'; $('micBtn').style.borderColor='var(--bad)'; }
+    catch(e) { /* already started */ }
+  }
+} else { $('micBtn').style.display='none' }
+
+function speak(text) {
+  if (!$('speak').checked || !window.speechSynthesis) return
+  speechSynthesis.cancel()
+  const u = new SpeechSynthesisUtterance(String(text).slice(0, 1200))
+  u.rate = 1.0; u.pitch = 1.0
+  speechSynthesis.speak(u)
+}
+$('ttsBtn').onclick = () => { const t=$('dispatchOut').textContent; if(t && t!=='—') speak(t.replace(/[{}"\[\]]/g,' ')) }
+
 async function dispatch() {
   const prompt = $('prompt').value.trim(); if(!prompt) return
   $('dispatchOut').textContent = '…'
   const r = await fetch('/dispatch', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({prompt, confirm: $('confirm').checked})}).then(j)
   $('dispatchOut').textContent = JSON.stringify(r, null, 2)
+  if (r.answer) speak(r.answer)
   refresh()
 }
 
