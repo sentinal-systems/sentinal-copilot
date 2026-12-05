@@ -30,6 +30,7 @@ const HANDLER_MAP: Record<string, (args: any) => Promise<any>> = {
   'builtin:estateMoveFile': handlers.estateMoveFile,
   'builtin:copilotStatus': handlers.copilotStatus,
   'builtin:opsEntities': handlers.opsEntities,
+  'builtin:opsDigest': handlers.opsDigest,
   'builtin:atlasStats': handlers.atlasStats,
   'builtin:estateCoverage': handlers.estateCoverage,
 }

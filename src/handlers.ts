@@ -48,7 +48,7 @@ export async function archiveSearch(args: { url: string }) {
 export async function opsStatus(args: { root?: string; max_repos?: number }) {
   const scanRoot = args.root ? assertAllowedPath(args.root) : null
   const roots = scanRoot ? [scanRoot] : ALLOWED_ROOTS.map((r) => resolve(r))
-  const maxRepos = Math.min(args.max_repos || 60, 200)
+  const maxRepos = Math.min(args.max_repos || 200, 500)
   const repos: { path: string; branch: string; dirty: number; changes: string[] }[] = []
   let scanned = 0
 
@@ -154,7 +154,8 @@ async function loadAtlas() {
   const { readFile } = await import('node:fs/promises')
   const { resolve } = await import('node:path')
   const { ROOT } = await import('./db.ts')
-  const data = JSON.parse(await readFile(resolve(ROOT, '..', 'sentinal-ops-atlas', 'latest.json'), 'utf8'))
+  const raw = await readFile(resolve(ROOT, '..', 'sentinal-ops-atlas', 'latest.json'), 'utf8')
+  const data = JSON.parse(raw.replace(/^﻿/, ''))
   _atlasCache = { at: Date.now(), data }
   return data
 }
@@ -176,6 +177,41 @@ export async function atlasStats(args: { entity?: string }) {
     total_files: a.total_files,
     excluded: a.excluded,
   }
+}
+
+// --- builtin:opsDigest (T0) — sentinal-ops status.json doctrine digest ---
+let _digestCache: { at: number; data: any } | null = null
+export async function opsDigest(args: { entity?: string; findings_only?: boolean }) {
+  if (!_digestCache || Date.now() - _digestCache.at > 60_000) {
+    const { readFile } = await import('node:fs/promises')
+    const { resolve } = await import('node:path')
+    const { ROOT } = await import('./db.ts')
+    const raw = await readFile(resolve(ROOT, '..', 'sentinal-ops', 'status', 'status.json'), 'utf8')
+    _digestCache = { at: Date.now(), data: JSON.parse(raw.replace(/^﻿/, '')) }
+  }
+  const d = _digestCache.data
+  if (args.entity) {
+    const f = (d.findings || []).filter((x: any) => x.entity === args.entity)
+    return { generated_utc: d.generated_utc, entity: args.entity, findings: f }
+  }
+  const out: any = {
+    generated_utc: d.generated_utc,
+    entities: d.entities,
+    queue_open: d.queue_open,
+    violations: d.violations,
+    notes: d.notes,
+    unverifiable: d.unverifiable,
+  }
+  if (args.findings_only) {
+    out.findings = d.findings || []
+  } else {
+    out.findings_summary = (d.findings || []).reduce((m: any, f: any) => {
+      m[f.level] = (m[f.level] || 0) + 1
+      return m
+    }, {})
+    out.findings = (d.findings || []).slice(0, 50)
+  }
+  return out
 }
 
 // --- builtin:estateCoverage (T0) — index vs atlas/registry reconciliation ---

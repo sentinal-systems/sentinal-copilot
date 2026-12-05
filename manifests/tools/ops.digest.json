@@ -1,0 +1,17 @@
+{
+  "name": "ops.digest",
+  "description": "Read the sentinal-ops doctrine digest (status/status.json): entity counts, open queue items, violations, notes, unverifiable findings, and per-entity findings such as dirty working trees. Optionally filter to one entity or return all findings.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "entity": { "type": "string", "description": "Optional entity id to filter findings" },
+      "findings_only": { "type": "boolean", "description": "Return the full findings array instead of the summary" }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "handler": "builtin:opsDigest"
+}

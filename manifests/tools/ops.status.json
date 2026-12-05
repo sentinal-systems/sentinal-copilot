@@ -8,7 +8,7 @@
     "type": "object",
     "properties": {
       "root": { "type": "string", "description": "Optional sub-path to scan instead of all configured roots" },
-      "max_repos": { "type": "integer", "minimum": 1, "maximum": 200, "default": 60 }
+      "max_repos": { "type": "integer", "minimum": 1, "maximum": 500, "default": 200 }
     },
     "required": [],
     "additionalProperties": false
