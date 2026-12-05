@@ -17,6 +17,7 @@ import { dispatch } from './dispatch.ts'
 import { ollamaStatus } from './ollama.ts'
 import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath } from './indexer.ts'
 import { startEmbedder, embedderStatus, semanticSearch } from './embedder.ts'
+import { startProactive, proactiveFindings, proactiveStatus } from './proactive.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
@@ -30,6 +31,7 @@ import('./embedder.ts').then(async ({ startEmbedder }) => {
   const { modelAvailable } = await import('./ollama.ts')
   if (await modelAvailable(config.models.embed || 'nomic-embed-text')) startEmbedder()
 }).catch(() => { /* embedder optional */ })
+startProactive()
 
 const startedAt = Date.now()
 let reindexRunning = false
@@ -184,6 +186,18 @@ const server = createServer(async (req: any, res: any) => {
 
     if (req.method === 'GET' && p === '/estate/embed-status') {
       return json(res, 200, embedderStatus())
+    }
+
+    if (req.method === 'GET' && p === '/ops/proactive') {
+      return json(res, 200, {
+        status: proactiveStatus(),
+        findings: proactiveFindings(Math.min(Number(url.searchParams.get('limit') || 20), 100), url.searchParams.get('all') === '1'),
+      })
+    }
+
+    if (req.method === 'POST' && p === '/ops/proactive/run') {
+      const { proactiveRun } = await import('./proactive.ts')
+      return json(res, 200, await proactiveRun())
     }
 
     // --- POST endpoints ---

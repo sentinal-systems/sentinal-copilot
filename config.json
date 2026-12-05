@@ -1,5 +1,6 @@
 {
   "port": 8890,
+  "proactive_interval_min": 60,
   "models": {
     "router": "qwen2.5-coder:7b",
     "worker": "qwen2.5-coder:7b",

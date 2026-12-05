@@ -72,6 +72,7 @@
   <section style="grid-column: 1 / -1">
     <h2>Ops &amp; Atlas registry</h2>
     <div id="opsSummary" class="muted">…</div>
+    <div id="proactiveOut" style="margin-top:6px"></div>
     <canvas id="moire" width="1280" height="280" style="width:100%;height:280px;display:block;background:#070b12;border:1px solid var(--border);border-radius:6px;margin-top:8px;cursor:crosshair"></canvas>
     <div id="moireReadout" class="muted" style="font-size:11px;margin-top:4px">index (amber) vs atlas (cyan) file-count rings — fringes = drift · hover a node</div>
     <div class="row" style="margin-top:8px">
@@ -101,7 +102,7 @@ async function refresh() {
     $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
     $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files ?? '?'} files${s.index?.last ? ' · last scan ' + s.index.last.last_run.slice(0,19) : ' · indexing…'}`
     $('apprCount').textContent = s.pending_approvals ? `(${s.pending_approvals})` : ''
-    loadApprovals(); loadAudit(); loadIndexProgress(); loadOpsSummary()
+    loadApprovals(); loadAudit(); loadIndexProgress(); loadOpsSummary(); loadProactive()
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
@@ -280,6 +281,16 @@ $('moire').addEventListener('mousemove', (ev) => {
 })
 $('moire').addEventListener('mouseleave', () => { moireHover = -1; $('moireReadout').textContent = 'index (amber) vs atlas (cyan) file-count rings — fringes = drift · hover a node' })
 loadMoire(); setInterval(loadMoire, 60000); requestAnimationFrame(moireDraw)
+
+async function loadProactive() {
+  try {
+    const r = await fetch('/ops/proactive').then(j)
+    const f = r.findings || []
+    $('proactiveOut').innerHTML = f.length ? '<b>proactive</b> ' + f.slice(0,4).map(x =>
+      `<div class="hit" style="margin:3px 0"><span class="tag">${x.kind}</span> ${x.summary} <span class="muted">×${x.seen_count}</span></div>`).join('')
+      : '<span class="muted">proactive: all clear</span>'
+  } catch(e) { /* proactive optional */ }
+}
 
 async function loadOpsEntities() {
   const params = new URLSearchParams()

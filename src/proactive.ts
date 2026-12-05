@@ -1,0 +1,130 @@
+// Proactive ops loop — periodically runs the read-only estate checks and
+// records findings so drift/gaps surface without being asked. Dedupes by
+// signature: same finding set bumps seen_count instead of spamming rows.
+
+import { createHash } from 'node:crypto'
+import { db, config } from './db.ts'
+import { opsDigest, estateDrift, githubRepos } from './handlers.ts'
+
+const INTERVAL_MIN = Number((config as any).proactive_interval_min ?? 60)
+let _timer: ReturnType<typeof setInterval> | null = null
+let _lastRun: number | null = null
+let _lastError: string | null = null
+
+db.exec(`CREATE TABLE IF NOT EXISTS proactive_findings(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  detail_json TEXT,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  seen_count INTEGER NOT NULL DEFAULT 1,
+  resolved INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_pf_kind ON proactive_findings(kind, resolved);`)
+
+interface Finding { kind: string; signature: string; summary: string; detail?: unknown }
+
+async function collect(): Promise<Finding[]> {
+  const out: Finding[] = []
+  const now = Date.now()
+
+  // 1. estate drift — non-match verdicts are the interesting ones
+  try {
+    const d: any = await estateDrift({ limit: 122 })
+    const bad = (d.rows || []).filter((r: any) => !['match', 'no-atlas-data'].includes(r.verdict))
+    if (bad.length) {
+      const worst = bad.slice(0, 5).map((r: any) => `${r.id}(${r.drift_pct}%,${r.verdict})`).join(' ')
+      out.push({
+        kind: 'estate-drift',
+        signature: 'drift:' + bad.map((r: any) => `${r.id}:${r.verdict}`).sort().join(','),
+        summary: `${bad.length} entities diverge from atlas — worst: ${worst}`,
+        detail: { atlas_age_hours: d.atlas_age_hours, verdicts: d.verdicts, rows: bad.slice(0, 10) },
+      })
+    }
+  } catch (e) { out.push({ kind: 'check-error', signature: 'err:drift:' + String(e).slice(0, 80), summary: 'estate.drift check failed: ' + String(e).slice(0, 120) }) }
+
+  // 2. github estate gaps — remote repos the registry doesn't know
+  try {
+    const g: any = await githubRepos({})
+    if (g.unregistered > 0 || g.remote_only > 0) {
+      out.push({
+        kind: 'github-gaps',
+        signature: `gh:${g.unregistered}:${g.remote_only}`,
+        summary: `github: ${g.unregistered} unregistered repos, ${g.remote_only} remote-only of ${g.total}`,
+        detail: { gaps: (g.gaps || []).slice(0, 40) },
+      })
+    }
+  } catch (e) { /* github credential may be absent — not an error worth recording every run */ }
+
+  // 3. ops digest findings — doctrine violations / queue state
+  try {
+    const d: any = await opsDigest({})
+    const findings = d.findings || []
+    const open = d.queue_open ?? 0
+    const violations = findings.filter((f: any) => f.level === 'violation' || f.level === 'error').length
+    if (violations > 0 || open > 0) {
+      out.push({
+        kind: 'ops-digest',
+        signature: `ops:${violations}:${open}:${findings.length}`,
+        summary: `ops: ${violations} violations, ${open} queue items open, ${findings.length} findings`,
+        detail: { findings_summary: d.findings_summary, findings: findings.slice(0, 20) },
+      })
+    }
+  } catch (e) { out.push({ kind: 'check-error', signature: 'err:digest:' + String(e).slice(0, 80), summary: 'ops.digest check failed: ' + String(e).slice(0, 120) }) }
+
+  return out
+}
+
+export async function proactiveRun(): Promise<{ recorded: number; findings: number }> {
+  const findings = await collect()
+  const now = Date.now()
+  const seenSigs = new Set<string>()
+  const ins = db.prepare(`INSERT INTO proactive_findings(kind,signature,summary,detail_json,first_seen,last_seen,seen_count,resolved)
+    VALUES(?,?,?,?,?,?,?,0)`)
+  const bump = db.prepare(`UPDATE proactive_findings SET last_seen=?, seen_count=seen_count+1, summary=?, detail_json=? WHERE kind=? AND signature=? AND resolved=0`)
+  const resolve = db.prepare(`UPDATE proactive_findings SET resolved=1 WHERE kind=? AND signature=? AND resolved=0`)
+  db.exec('BEGIN')
+  try {
+    for (const f of findings) {
+      seenSigs.add(`${f.kind}|${f.signature}`)
+      const sigHash = createHash('sha1').update(f.signature).digest('hex').slice(0, 16)
+      const r = bump.run(now, f.summary, JSON.stringify(f.detail || null), f.kind, sigHash)
+      if (!r.changes) ins.run(f.kind, sigHash, f.summary, JSON.stringify(f.detail || null), now, now, 1)
+    }
+    // resolve open findings of these kinds whose signature no longer appears
+    for (const kind of ['estate-drift', 'github-gaps', 'ops-digest']) {
+      const open = db.prepare(`SELECT signature FROM proactive_findings WHERE kind=? AND resolved=0`).all(kind) as any[]
+      for (const o of open) {
+        const stillThere = findings.some((f) => f.kind === kind && createHash('sha1').update(f.signature).digest('hex').slice(0, 16) === o.signature)
+        if (!stillThere) resolve.run(kind, o.signature)
+      }
+    }
+    db.exec('COMMIT')
+  } catch (e) {
+    db.exec('ROLLBACK')
+    throw e
+  }
+  _lastRun = now
+  return { recorded: findings.length, findings: findings.length }
+}
+
+export function proactiveStatus() {
+  return { interval_min: INTERVAL_MIN, last_run: _lastRun, last_error: _lastError, running: !!_timer }
+}
+
+export function proactiveFindings(limit = 20, includeResolved = false) {
+  const rows = db.prepare(`SELECT * FROM proactive_findings ${includeResolved ? '' : 'WHERE resolved=0'} ORDER BY last_seen DESC LIMIT ?`).all(limit) as any[]
+  return rows.map((r) => ({ ...r, detail: r.detail_json ? JSON.parse(r.detail_json) : null, detail_json: undefined }))
+}
+
+export function startProactive() {
+  if (INTERVAL_MIN <= 0 || _timer) return
+  const tick = async () => {
+    try { await proactiveRun() } catch (e) { _lastError = String(e).slice(0, 300) }
+  }
+  void tick() // first run shortly after boot
+  _timer = setInterval(tick, INTERVAL_MIN * 60_000)
+  _timer.unref?.()
+}
