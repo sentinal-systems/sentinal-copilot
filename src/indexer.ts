@@ -437,6 +437,26 @@ export function newestMtimeUnderPath(dirPath: string): number | null {
   return r?.n ?? null
 }
 
+const _prefixStats = db.prepare(`
+  SELECT COUNT(*) files, COALESCE(SUM(size_bytes),0) bytes, MAX(mtime_ms) newest,
+         COALESCE(SUM(CASE WHEN mtime_ms > ? THEN 1 ELSE 0 END),0) touched
+  FROM estate_files WHERE path LIKE ? ESCAPE '!'`)
+export function statsUnderPath(dirPath: string, sinceMs = 0) {
+  const prefix = (dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\')
+    .replace(/[!%_]/g, (c) => '!' + c) + '%'
+  const r = _prefixStats.get(sinceMs, prefix) as any
+  return { files: r?.files ?? 0, bytes: r?.bytes ?? 0, newest: r?.newest ?? null, touched_since: r?.touched ?? 0 }
+}
+
+const _prefixNewest = db.prepare(`
+  SELECT path, mtime_ms, size_bytes FROM estate_files
+  WHERE path LIKE ? ESCAPE '!' ORDER BY mtime_ms DESC LIMIT ?`)
+export function newestFilesUnderPath(dirPath: string, n = 3) {
+  const prefix = (dirPath.replace(/\//g, '\\').replace(/[\\/]+$/, '') + '\\')
+    .replace(/[!%_]/g, (c) => '!' + c) + '%'
+  return _prefixNewest.all(prefix, n) as { path: string; mtime_ms: number; size_bytes: number }[]
+}
+
 export function indexStats() {
   const c = (t: string) => (db.prepare(`SELECT COUNT(*) n FROM ${t}`).get() as any).n
   return { files: c('estate_files'), last: lastReindex() }

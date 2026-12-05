@@ -3,8 +3,8 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { open, rename, mkdir, stat } from 'node:fs/promises'
-import { dirname, resolve, sep, basename } from 'node:path'
+import { open, rename, mkdir, stat, opendir } from 'node:fs/promises'
+import { dirname, resolve, sep, basename, join } from 'node:path'
 import { config, db } from './db.ts'
 import { findFiles, entityForPath, loadEntityPaths, loadDeclaredRepoMap, filesUnderPath, newestMtimeUnderPath } from './indexer.ts'
 import { ollamaStatus } from './ollama.ts'
@@ -246,6 +246,31 @@ export async function opsDigest(args: { entity?: string; findings_only?: boolean
   return out
 }
 
+// Probe for symlinked dirs atlas counts but the index skips (Flutter
+// .plugin_symlinks etc). Depth-limited walk; only runs for index-behind
+// entities so cost stays near zero.
+const SYMLINK_DIR_NAMES = new Set(['.plugin_symlinks'])
+const PROBE_SKIP = new Set(['.git', 'node_modules', 'bin', 'obj', '.vs', 'dist', 'out', '__pycache__', '.next', 'target'])
+async function findSymlinkDirs(rootPath: string, maxDepth = 4): Promise<string[]> {
+  const found: string[] = []
+  let visited = 0
+  const walk = async (dir: string, depth: number) => {
+    if (depth > maxDepth || visited > 800 || found.length > 10) return
+    let dh
+    try { dh = await opendir(dir) } catch { return }
+    visited++
+    for await (const d of dh) {
+      if (!d.isDirectory() && !d.isSymbolicLink()) continue
+      const name = d.name.toLowerCase()
+      if (SYMLINK_DIR_NAMES.has(name)) { found.push(join(dir, d.name)); continue }
+      if (PROBE_SKIP.has(name)) continue
+      await walk(join(dir, d.name), depth + 1)
+    }
+  }
+  await walk(rootPath, 0)
+  return found
+}
+
 // --- builtin:estateDrift (T0) — classify WHY coverage diverges ---
 export async function estateDrift(args: { entity?: string; limit?: number }) {
   const ents = await loadEntityPaths()
@@ -254,28 +279,66 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
   const atlasAt = new Date(a.generated_utc).getTime()
   const atlasAgeH = Math.round((Date.now() - atlasAt) / 3600000)
   const q = String(args.entity || '').toLowerCase()
-  let rows = ents
+  const { statsUnderPath, newestFilesUnderPath } = await import('./indexer.ts')
+  let rows = await Promise.all(ents
     .filter((e) => !q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q))
-    .map((e) => {
+    .map(async (e) => {
       const indexed = filesUnderPath(e.path)
       const at = atlasById.get(e.id)
       const atlasFiles = at?.files ?? null
       const drift = atlasFiles ? Math.round(((indexed - atlasFiles) / atlasFiles) * 100) : null
-      const newest = newestMtimeUnderPath(e.path)
-      let verdict: string
-      if (atlasFiles == null) verdict = 'no-atlas-data'
-      else if (drift != null && Math.abs(drift) <= 3) verdict = 'match'
-      else if (drift != null && drift > 0) {
-        // index ahead — stale atlas if our newest file postdates the scan
-        verdict = newest && newest > atlasAt ? 'atlas-stale' : 'index-ahead-unexplained'
-      } else verdict = 'index-behind'
+      const isMatch = atlasFiles != null && drift != null && Math.abs(drift) <= 3
+      const newest = isMatch ? null : newestMtimeUnderPath(e.path)
+      let verdict: string, why = ''
+      const ev: any = {}
+      if (atlasFiles == null) {
+        verdict = 'no-atlas-data'
+        why = 'registry entity has no row in atlas latest.json — atlas skipped it (missing path at scan time or filtered)'
+      } else if (isMatch) {
+        verdict = 'match'
+      } else {
+        // divergent — pull per-path evidence: what changed since the scan,
+        // and what the newest files actually are
+        const st = statsUnderPath(e.path, atlasAt)
+        const samples = newestFilesUnderPath(e.path, 3).map((f) => ({
+          path: f.path.split(/[\\/]/).slice(-3).join('/'), mtime: new Date(f.mtime_ms).toISOString(),
+        }))
+        ev.touched_since_atlas = st.touched_since
+        ev.index_bytes = st.bytes
+        ev.atlas_bytes = at?.bytes ?? null
+        ev.atlas_newest = at?.newest_utc ?? null
+        ev.newest_files = samples
+        const indexAhead = drift! > 0
+        if (indexAhead && st.touched_since > 0) {
+          verdict = 'atlas-stale'
+          why = `${st.touched_since} indexed file(s) modified after the atlas scan — rescan atlas to reconcile`
+        } else if (indexAhead) {
+          verdict = 'atlas-undercount'
+          why = `index has ${indexed - atlasFiles} more files but none are newer than the atlas scan — atlas likely missed them (ignore-set or walk difference)`
+        } else {
+          // index behind: did we lose files, or did atlas count phantoms?
+          const atlasNewest = at?.newest_utc ? new Date(at.newest_utc).getTime() : null
+          const symlinks = await findSymlinkDirs(e.path)
+          if (symlinks.length) {
+            verdict = 'atlas-overcount'
+            why = `atlas counted ${symlinks.length} symlinked dir(s) we correctly skip (e.g. ${symlinks[0]}) — its walker follows links, ours doesn't`
+            ev.suspect_symlinks = symlinks.slice(0, 5)
+          } else if (newest && atlasNewest && newest < atlasNewest) {
+            verdict = 'index-missing-files'
+            why = `atlas saw newer content (${at.newest_utc}) than our newest indexed file — files may have been deleted/moved since the scan`
+          } else {
+            verdict = 'atlas-overcount'
+            why = `our newest file is not older than atlas's newest — atlas likely counted files we intentionally skip (symlinks/junctions or ignore-set)`
+          }
+        }
+      }
       return {
         id: e.id, name: e.name, state: e.state,
         indexed_files: indexed, atlas_files: atlasFiles, drift_pct: drift,
         index_newest: newest ? new Date(newest).toISOString() : null,
-        verdict,
+        verdict, why: why || undefined, evidence: Object.keys(ev).length ? ev : undefined,
       }
-    })
+    }))
   rows.sort((x, y) => Math.abs(y.drift_pct ?? 0) - Math.abs(x.drift_pct ?? 0))
   const limit = Math.min(args.limit || 40, 122)
   const summary = rows.reduce((m: any, r) => { m[r.verdict] = (m[r.verdict] || 0) + 1; return m }, {})
