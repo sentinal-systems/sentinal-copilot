@@ -269,6 +269,54 @@ async function githubToken(): Promise<string | null> {
 
 const normRepoName = (s: string) => s.toLowerCase().replace(/[\s_]+/g, '-')
 
+// Authoritative local<->remote link: read each repo's .git/config origin
+// URL directly — no git subprocess, works for the ~100 checkouts we have.
+let _localRepoCache: { at: number; repos: Map<string, { path: string; entity_id: string | null }> } | null = null
+
+async function localGitRepos(): Promise<Map<string, { path: string; entity_id: string | null }>> {
+  if (_localRepoCache && Date.now() - _localRepoCache.at < 10 * 60_000) return _localRepoCache.repos
+  const { readdir, readFile, stat } = await import('node:fs/promises')
+  const out = new Map<string, { path: string; entity_id: string | null }>()
+  const SKIP = new Set(['node_modules', '.git', 'dist', 'out', 'bin', 'obj', '.vs', 'target', 'build', '.venv', '__pycache__', 'vps-backups'])
+
+  async function scan(dir: string, depth: number) {
+    if (depth > 3) return
+    let ents
+    try { ents = await readdir(dir, { withFileTypes: true }) } catch { return }
+    for (const e of ents) {
+      if (!e.isDirectory() || SKIP.has(e.name.toLowerCase())) continue
+      const p = resolve(dir, e.name)
+      // .git dir or worktree .git file
+      let gitDir: string | null = null
+      try {
+        const st = await stat(resolve(p, '.git'))
+        if (st.isDirectory()) gitDir = resolve(p, '.git')
+        else {
+          const ptr = (await readFile(resolve(p, '.git'), 'utf8')).trim()
+          const m = ptr.match(/^gitdir:\s*(.+)$/i)
+          if (m) gitDir = resolve(p, m[1])
+        }
+      } catch { /* no .git here */ }
+      if (gitDir) {
+        try {
+          const cfg = await readFile(resolve(gitDir, 'config'), 'utf8')
+          const m = cfg.match(/url\s*=\s*\S*github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\s*$/im)
+          if (m) {
+            const key = `${m[1]}/${m[2]}`.toLowerCase()
+            const ent = await entityForPath(p)
+            out.set(key, { path: p, entity_id: ent?.id || null })
+          }
+        } catch { /* unreadable config */ }
+        continue // don't descend into a repo
+      }
+      await scan(p, depth + 1)
+    }
+  }
+  for (const r of ALLOWED_ROOTS) await scan(resolve(r), 0)
+  _localRepoCache = { at: Date.now(), repos: out }
+  return out
+}
+
 export async function githubRepos(args: { q?: string; owner?: string; include_remote_only?: boolean }) {
   if (_ghCache && Date.now() - _ghCache.at < 10 * 60_000) {
     // fall through to filtering below
@@ -307,7 +355,9 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
     _ghCache = { at: Date.now(), data: { user: me.login, fetched_at: new Date().toISOString(), repos } }
   }
   const data = _ghCache!.data
-  // local correlation: entity local_path basenames + top-level dirs of index roots
+  // local correlation, authoritative first: match github full_name to a
+  // local repo's origin remote URL; fall back to dir-name/entity matching
+  const localRepos = await localGitRepos()
   const ents = await loadEntityPaths()
   const entityByDir = new Map(ents.map((e) => [normRepoName(e.path.split(/[\\/]/).pop() || ''), e.id]))
   const { readdir } = await import('node:fs/promises')
@@ -320,11 +370,15 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
       }
     } catch { /* root missing */ }
   }
-  let repos = data.repos.map((r: any) => ({
-    ...r,
-    entity_id: entityByDir.get(normRepoName(r.name)) || null,
-    local_checkout: localDirs.has(normRepoName(r.name)),
-  }))
+  let repos = data.repos.map((r: any) => {
+    const local = localRepos.get(r.full_name.toLowerCase())
+    return {
+      ...r,
+      entity_id: local?.entity_id || entityByDir.get(normRepoName(r.name)) || null,
+      local_checkout: !!local || localDirs.has(normRepoName(r.name)),
+      local_path: local?.path || null,
+    }
+  })
   const q = String(args.q || '').toLowerCase()
   if (q) repos = repos.filter((r: any) => r.name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q))
   if (args.owner) repos = repos.filter((r: any) => r.owner === args.owner || r.full_name.startsWith(args.owner + '/'))
