@@ -66,3 +66,29 @@ Sovereign Monitoring), open-ended agent loops beyond 3 hops.
 - Vector memory later = new module behind same API; FTS5 covers now.
 - Event triggers (ops digest → dispatch) = any HTTP client can POST.
 - Multi-node = `OLLAMA_HOST` already env-overridable.
+
+## Retrieval layers (three different quantifications, fail differently)
+
+| Layer | Quantifies | Answers | Failure mode |
+|---|---|---|---|
+| `estate_files` + FTS5 | Existence — path/size/mtime/tokens | "what exists / contains word X" | misses synonyms, semantics |
+| sentinal-ops/atlas registry | Ownership — entity/state/lane | "what is this, what status" | misses anything unregistered |
+| `estate_embeddings` (nomic-embed-text, q8) | Meaning — 768-d semantic position | "what file is *about* X" | fuzzy, never proves existence |
+
+Dispatch should reach for FTS (exact) and embeddings (fuzzy) together;
+each layer's blind spot is covered by another's strength.
+
+## Deferred: ANN index for semantic search
+
+Current: brute-force cosine over in-memory Float32Array (~1.2GB RAM at
+full corpus, O(n) scan ~100-300ms). Vectors on disk are already q8
+int8+scale (~4x smaller than f32). The RAM cache is derived/repullable —
+`buildCache()` rebuilds from `estate_embeddings` on first query.
+
+Upgrade triggers (either one):
+- query latency matters (voice/dispatch loops, not console use)
+- RAM pressure with Ollama + desktop apps on 16GB
+
+Options ranked: `sqlite-vec` (vec0 in copilot.db, kills the cache,
+exact KNN in C) > `hnswlib-node` (true HNSW graph, ~300MB int8 resident,
+serializes to disk) > DIY IVF in SQLite (no deps, most code).
