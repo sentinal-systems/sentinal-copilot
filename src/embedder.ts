@@ -29,7 +29,18 @@ async function embedBatch(texts: string[]): Promise<number[][]> {
   return j.embeddings || []
 }
 
-const insEmb = db.prepare('INSERT OR REPLACE INTO estate_embeddings(path, vec, model, embedded_at) VALUES(?,?,?,?)')
+// q8 scalar quantization: vec = dim int8, scale = max-abs float32.
+// ~4x smaller than float32 blobs; cosine top-k loss is negligible.
+function quantize(v: Float32Array): { bytes: Buffer; scale: number } {
+  let max = 0
+  for (let j = 0; j < v.length; j++) { const a = Math.abs(v[j]); if (a > max) max = a }
+  const scale = max || 1
+  const q = Buffer.allocUnsafe(v.length)
+  for (let j = 0; j < v.length; j++) q[j] = Math.max(-127, Math.min(127, Math.round((v[j] / scale) * 127)))
+  return { bytes: q, scale }
+}
+
+const insEmb = db.prepare('INSERT OR REPLACE INTO estate_embeddings(path, vec, model, embedded_at, scale) VALUES(?,?,?,?,?)')
 const candQ = db.prepare(`
   SELECT f.path, f.snippet_text FROM estate_files f
   WHERE f.snippet_text IS NOT NULL AND length(f.snippet_text) >= ?
@@ -47,7 +58,8 @@ export async function embedTick(): Promise<number> {
   try {
     for (let i = 0; i < rows.length; i++) {
       const v = new Float32Array(embs[i])
-      insEmb.run(rows[i].path, Buffer.from(v.buffer), MODEL, now)
+      const q = quantize(v)
+      insEmb.run(rows[i].path, q.bytes, MODEL, now, q.scale)
     }
     db.exec('COMMIT')
   } catch (e) {
@@ -77,12 +89,50 @@ export function embedderStatus() {
   return { running: _running, model: MODEL, embedded_this_run: _embedded, errors: _errors, last_error: _lastError, started_at: _startedAt || null }
 }
 
+// --- one-time q8 migration: rewrite legacy float32 blobs as int8+scale ---
+// Runs at module load so it proceeds even if the embedding model is absent.
+// semanticSearch/embedTick await _ready so the vector cache never sees a
+// half-migrated table.
+const _ready: Promise<void> = (async () => {
+  try {
+    const pending = (db.prepare('SELECT COUNT(*) c FROM estate_embeddings WHERE scale IS NULL').get() as any).c
+    if (!pending) return
+    const sel = db.prepare('SELECT path, vec FROM estate_embeddings WHERE scale IS NULL LIMIT 4000')
+    const upd = db.prepare('UPDATE estate_embeddings SET vec=?, scale=? WHERE path=?')
+    let done = 0
+    for (;;) {
+      const rows = sel.all() as { path: string; vec: Buffer }[]
+      if (!rows.length) break
+      db.exec('BEGIN')
+      try {
+        for (const r of rows) {
+          const dim = r.vec.length / 4
+          const ab = r.vec.buffer.slice(r.vec.byteOffset, r.vec.byteOffset + r.vec.byteLength)
+          const q = quantize(new Float32Array(ab))
+          upd.run(q.bytes, q.scale, r.path)
+        }
+        db.exec('COMMIT')
+      } catch (e) {
+        db.exec('ROLLBACK')
+        throw e
+      }
+      done += rows.length
+      if (done % 20000 < 4000) console.log(`q8 migration: ${done}/${pending} vectors`)
+      await new Promise((r) => setImmediate(r))
+    }
+    console.log(`q8 migration complete: ${done} vectors`)
+  } catch (e) {
+    console.error('q8 migration failed:', e)
+  }
+})()
+
 // --- background loop ---
 export async function startEmbedder() {
   if (_running) return
   _running = true
   _startedAt = Date.now()
   const loop = async () => {
+    await _ready
     while (_running) {
       try {
         const n = await embedTick()
@@ -113,19 +163,44 @@ async function embedQuery(q: string): Promise<Float32Array> {
   return new Float32Array(embs[0])
 }
 
+function decodeVec(r: { vec: Buffer; scale: number | null }): Float32Array {
+  // scale NULL = legacy float32 blob (dim*4 bytes); otherwise int8 + scale
+  if (r.scale == null) {
+    const dim = r.vec.length / 4
+    return new Float32Array(r.vec.buffer.slice(r.vec.byteOffset, r.vec.byteOffset + r.vec.byteLength))
+  }
+  const v = new Float32Array(r.vec.length)
+  const k = r.scale / 127
+  for (let j = 0; j < v.length; j++) {
+    const b = r.vec[j]
+    v[j] = (b > 127 ? b - 256 : b) * k // Buffer bytes are unsigned; stored values are signed int8
+  }
+  return v
+}
+
 function buildCache(): VecCache {
-  const rows = db.prepare('SELECT path, vec FROM estate_embeddings ORDER BY rowid').all() as { path: string; vec: Buffer }[]
-  const dim = rows.length ? rows[0].vec.length / 4 : 0
-  const vecs = new Float32Array(rows.length * dim)
+  const rows = db.prepare('SELECT path, vec, scale FROM estate_embeddings ORDER BY rowid').all() as { path: string; vec: Buffer; scale: number | null }[]
+  // semantic dim is uniform per model; byte encoding may differ mid-migration
+  let dim = 0, valid = 0
+  for (const r of rows) {
+    const d = r.scale == null ? r.vec.length / 4 : r.vec.length
+    if (!dim) dim = d
+    if (d === dim) valid++
+  }
+  const vecs = new Float32Array(valid * dim)
   const norms: number[] = []
   const paths: string[] = []
-  for (let i = 0; i < rows.length; i++) {
-    const v = new Float32Array(rows[i].vec.buffer, rows[i].vec.byteOffset, dim)
-    vecs.set(v, i * dim)
+  let idx = 0
+  for (const r of rows) {
+    const d = r.scale == null ? r.vec.length / 4 : r.vec.length
+    if (d !== dim) continue
+    const v = decodeVec(r)
+    vecs.set(v, idx * dim)
     let n = 0
     for (let j = 0; j < dim; j++) n += v[j] * v[j]
     norms.push(Math.sqrt(n) || 1)
-    paths.push(rows[i].path)
+    paths.push(r.path)
+    idx++
   }
   return { paths, vecs, norms, dim }
 }
@@ -136,7 +211,7 @@ export async function semanticSearch(q: string, limit = 20) {
   for (let j = 0; j < query.length; j++) qn += query[j] * query[j]
   qn = Math.sqrt(qn) || 1
 
-  if (!_cache) _cache = buildCache()
+  if (!_cache) { await _ready; _cache = buildCache() }
   const { paths, vecs, norms, dim } = _cache
   const k = Math.min(Math.max(limit, 1), 50)
   // top-k via bounded array
@@ -160,10 +235,15 @@ export async function semanticSearch(q: string, limit = 20) {
     const m: any = meta.get(paths[topIdx[i]])
     if (m) results.push({ ...m, score: Number(topScore[i].toFixed(4)) })
   }
+  const totalFiles = (db.prepare('SELECT COUNT(*) c FROM estate_files').get() as any).c
+  const pct = totalFiles ? paths.length / totalFiles : 1
   return {
     q,
     model: MODEL,
-    coverage: { embedded: paths.length, total_files: (db.prepare('SELECT COUNT(*) c FROM estate_files').get() as any).c },
+    coverage: { embedded: paths.length, total_files: totalFiles },
+    coverage_note: pct < 0.9
+      ? `semantic index ${Math.round(pct * 100)}% complete — ${totalFiles - paths.length} files not yet embedded; a missing match is not proof of absence`
+      : null,
     results,
   }
 }

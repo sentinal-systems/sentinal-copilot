@@ -29,6 +29,7 @@
   .idxbar { height:10px; background:#0d1117; border:1px solid var(--border); border-radius:5px; overflow:hidden; margin-top:6px; }
   .idxbar > div { height:100%; background:var(--ok); transition:width .5s; }
   .muted { color:var(--dim); font-size:12px; }
+  .warn { color:var(--warn); font-size:12px; }
   .appr { border:1px solid var(--warn); border-radius:6px; padding:8px; margin-bottom:8px; }
   .hit { padding:6px 0; border-bottom:1px solid var(--border); font-size:12px; }
   .hit .p { color:var(--acc); }
@@ -224,7 +225,8 @@ async function estateSearch() {
   const q = $('q').value.trim(); if(!q) return
   const sem = $('sem') && $('sem').checked
   const r = await fetch((sem ? '/estate/semantic?q=' : '/estate/search?q=') + encodeURIComponent(q)).then(j)
-  const cov = r.coverage ? ` <span class="muted">(${r.coverage.embedded.toLocaleString()}/${r.coverage.total_files.toLocaleString()} embedded)</span>` : ''
+  const covPct = r.coverage && r.coverage.total_files ? r.coverage.embedded / r.coverage.total_files : 1
+  const cov = r.coverage ? ` <span class="${covPct < 0.9 ? 'warn' : 'muted'}">(${r.coverage.embedded.toLocaleString()}/${r.coverage.total_files.toLocaleString()} embedded${covPct < 0.9 ? ' — partial, misses possible' : ''})</span>` : ''
   $('searchOut').innerHTML = cov + ((r.results||[]).map(x =>
     `<div class="hit"><span class="p">${x.path}</span> <span class="tag">${x.root_alias} ${(x.size_bytes/1024).toFixed(0)}KB${x.score!=null?' score '+x.score:''}</span><br>${(x.snippet_text||'').slice(0,160)}</div>`).join('') || '<span class="muted">no hits</span>')
 }

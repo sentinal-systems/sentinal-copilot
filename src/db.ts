@@ -99,5 +99,12 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session);
 `)
 
+// v3: q8 scalar quantization — vec holds dim int8 values, scale holds the
+// per-vector max-abs float32. NULL scale = legacy float32 blob (dim*4 bytes).
+const embCols = (db.prepare('PRAGMA table_info(estate_embeddings)').all() as any[]).map((c) => c.name)
+if (!embCols.includes('scale')) {
+  db.exec('ALTER TABLE estate_embeddings ADD COLUMN scale REAL')
+}
+
 export { db }
 export const ROOT = root
