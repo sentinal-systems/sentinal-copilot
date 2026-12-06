@@ -341,6 +341,6 @@ const server = createServer(async (req: any, res: any) => {
   }
 })
 
-server.listen(PORT, () => {
-  console.log(`sentinal-copilot on http://localhost:${PORT} — ${tools.size} tools, airgap=${config.airgap}`)
+server.listen(PORT, config.host || '127.0.0.1', () => {
+  console.log(`sentinal-copilot on http://${config.host || '127.0.0.1'}:${PORT} — ${tools.size} tools, airgap=${config.airgap}`)
 })
