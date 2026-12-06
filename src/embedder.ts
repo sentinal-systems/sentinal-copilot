@@ -67,19 +67,24 @@ export async function embedTick(): Promise<number> {
     throw e
   }
   _embedded += rows.length
-  // keep the in-memory cache in sync if it's already built
+  // keep the in-memory cache in sync if it's already built.
+  // Non-fatal: a cache miss just triggers a rebuild on next query.
   if (_cache) {
-    const need = _cache.paths.length + rows.length
-    if (need > _cache.vecs.length) {
-      const nv = new Float32Array(need * _cache.dim)
-      nv.set(_cache.vecs.subarray(0, _cache.paths.length * _cache.dim))
-      _cache.vecs = nv
-    }
-    for (let i = 0; i < rows.length; i++) {
-      const v = new Float32Array(embs[i])
-      _cache.vecs.set(v, (_cache.paths.length + i) * _cache.dim)
-      _cache.norms.push(Math.hypot(...v) || 1)
-      _cache.paths.push(rows[i].path)
+    try {
+      const needRows = _cache.paths.length + rows.length
+      if (needRows * _cache.dim > _cache.vecs.length) {
+        const nv = new Float32Array(needRows * _cache.dim)
+        nv.set(_cache.vecs.subarray(0, _cache.paths.length * _cache.dim))
+        _cache.vecs = nv
+      }
+      for (let i = 0; i < rows.length; i++) {
+        const v = new Float32Array(embs[i])
+        _cache.vecs.set(v, (_cache.paths.length + i) * _cache.dim)
+        _cache.norms.push(Math.hypot(...v) || 1)
+        _cache.paths.push(rows[i].path)
+      }
+    } catch {
+      _cache = null // rebuild from disk on next semanticSearch
     }
   }
   return rows.length
