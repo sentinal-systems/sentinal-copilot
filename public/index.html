@@ -274,8 +274,8 @@ async function loadEmbedProgress() {
     const total = done + left
     const pct = total ? Math.min(100, done / total * 100) : 0
     $('embBar').style.width = pct + '%'
-    if (!e.running && left === 0) {
-      $('embInfo').textContent = `semantic index complete — ${done.toLocaleString()} files embedded`
+    if (left === 0) {
+      $('embInfo').textContent = `semantic index complete — ${done.toLocaleString()} files embedded${e.running ? ' · watching for changes' : ''}`
     } else {
       const eta = e.rate_per_sec > 0 && left ? ` · ETA ~${Math.floor(left / e.rate_per_sec / 60)}m` : ''
       $('embInfo').textContent = `semantic embed ${e.running ? 'running' : 'idle'} — ${done.toLocaleString()} / ~${total.toLocaleString()} · ${e.rate_per_sec}/s${eta} · ${e.errors} err`
