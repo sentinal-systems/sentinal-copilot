@@ -288,19 +288,24 @@ const ATLAS_LATEST = resolve(ROOT, '..', 'sentinal-ops-atlas', 'latest.json')
 
 let _entityCache: { at: number; list: EntityPath[] } | null = null
 
+// sentinal-ops registry files are written by PowerShell with a UTF-8 BOM;
+// JSON.parse rejects it, so strip before parsing (a BOM silently skipped
+// whole registry files once already).
+const parseJsonBom = (s: string) => JSON.parse(s.replace(/^﻿/, ''))
+
 export async function loadEntityPaths(): Promise<EntityPath[]> {
   if (_entityCache && Date.now() - _entityCache.at < 60_000) return _entityCache.list
   const list: EntityPath[] = []
   const atlas = new Map<string, any>()
   try {
-    const a = JSON.parse(await readFile(ATLAS_LATEST, 'utf8'))
+    const a = parseJsonBom(await readFile(ATLAS_LATEST, 'utf8'))
     for (const r of a.rows || []) if (r?.id) atlas.set(r.id, r)
   } catch { /* atlas absent — registry-only mode */ }
   try {
     for (const f of await readdir(OPS_REGISTRY)) {
       if (!f.endsWith('.json')) continue
       try {
-        const d = JSON.parse(await readFile(join(OPS_REGISTRY, f), 'utf8'))
+        const d = parseJsonBom(await readFile(join(OPS_REGISTRY, f), 'utf8'))
         const arr = Array.isArray(d) ? d : (d.entities || Object.values(d))
         for (const e of arr as any[]) {
           if (!e?.local_path) continue
@@ -340,7 +345,7 @@ export async function loadDeclaredRepoMap(): Promise<Map<string, string>> {
     for (const f of await readdir(OPS_REGISTRY)) {
       if (!f.endsWith('.json')) continue
       try {
-        const d = JSON.parse(await readFile(join(OPS_REGISTRY, f), 'utf8'))
+        const d = parseJsonBom(await readFile(join(OPS_REGISTRY, f), 'utf8'))
         const arr = Array.isArray(d) ? d : (d.entities || Object.values(d))
         for (const e of arr as any[]) {
           if (!e?.id || !e?.repos) continue
