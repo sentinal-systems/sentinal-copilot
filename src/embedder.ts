@@ -85,8 +85,26 @@ export async function embedTick(): Promise<number> {
   return rows.length
 }
 
+let _pendCache: { at: number; n: number } | null = null
+function pendingEmbeds(): number {
+  // ~300ms sync count — cache aggressively; bar granularity doesn't need more
+  if (_pendCache && Date.now() - _pendCache.at < 300_000) return _pendCache.n
+  const n = (db.prepare(`SELECT COUNT(*) c FROM estate_files f
+    WHERE f.snippet_text IS NOT NULL AND length(f.snippet_text) >= ?
+      AND NOT EXISTS (SELECT 1 FROM estate_embeddings e WHERE e.path = f.path)`)
+    .get(MIN_SNIPPET) as any).c
+  _pendCache = { at: Date.now(), n }
+  return n
+}
+
 export function embedderStatus() {
-  return { running: _running, model: MODEL, embedded_this_run: _embedded, errors: _errors, last_error: _lastError, started_at: _startedAt || null }
+  const total = (db.prepare('SELECT COUNT(*) c FROM estate_embeddings').get() as any).c
+  return {
+    running: _running, model: MODEL, embedded_this_run: _embedded,
+    errors: _errors, last_error: _lastError, started_at: _startedAt || null,
+    total_embedded: total, pending: pendingEmbeds(),
+    rate_per_sec: _startedAt ? Math.round(_embedded / ((Date.now() - _startedAt) / 1000)) : 0,
+  }
 }
 
 // --- one-time q8 migration: rewrite legacy float32 blobs as int8+scale ---

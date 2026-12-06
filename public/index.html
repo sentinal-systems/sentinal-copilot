@@ -74,6 +74,8 @@
     <h2 style="margin-top:14px">Estate index</h2>
     <div class="idxbar"><div id="idxBar" style="width:0%"></div></div>
     <div id="idxInfo" class="muted" style="margin-top:4px">…</div>
+    <div class="idxbar" style="margin-top:5px"><div id="embBar" style="width:0%;background:var(--warn)"></div></div>
+    <div id="embInfo" class="muted" style="margin-top:4px">…</div>
     <h2 style="margin-top:14px">Pending approvals <span class="tag" id="apprCount"></span></h2>
     <div id="approvals"><span class="muted">none</span></div>
     <h2 style="margin-top:14px">Audit feed</h2>
@@ -136,7 +138,7 @@ async function refresh() {
     $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
     $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files ?? '?'} files${s.index?.last ? ' · last scan ' + s.index.last.last_run.slice(0,19) : ' · indexing…'}`
     $('apprCount').textContent = s.pending_approvals ? `(${s.pending_approvals})` : ''
-    loadApprovals(); loadAudit(); loadIndexProgress(); loadOpsSummary(); loadProactive()
+    loadApprovals(); loadAudit(); loadIndexProgress(); loadEmbedProgress(); loadOpsSummary(); loadProactive()
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
@@ -264,6 +266,21 @@ async function loadIndexProgress() {
       $('idxBar').style.width = p.phase === 'done' ? '100%' : '0%'
     }
   } catch(e) { $('idxInfo').textContent = 'progress unavailable' }
+}
+async function loadEmbedProgress() {
+  try {
+    const e = await fetch('/estate/embed-status').then(j)
+    const done = e.total_embedded || 0, left = e.pending || 0
+    const total = done + left
+    const pct = total ? Math.min(100, done / total * 100) : 0
+    $('embBar').style.width = pct + '%'
+    if (!e.running && left === 0) {
+      $('embInfo').textContent = `semantic index complete — ${done.toLocaleString()} files embedded`
+    } else {
+      const eta = e.rate_per_sec > 0 && left ? ` · ETA ~${Math.floor(left / e.rate_per_sec / 60)}m` : ''
+      $('embInfo').textContent = `semantic embed ${e.running ? 'running' : 'idle'} — ${done.toLocaleString()} / ~${total.toLocaleString()} · ${e.rate_per_sec}/s${eta} · ${e.errors} err`
+    }
+  } catch(e) { $('embInfo').textContent = 'embed status unavailable' }
 }
 async function loadOpsSummary() {
   try {
