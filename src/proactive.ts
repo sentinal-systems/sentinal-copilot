@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { db, config } from './db.ts'
 import { opsDigest, estateDrift, githubRepos } from './handlers.ts'
+import { emitGapProposals } from './proposals.ts'
 
 const INTERVAL_MIN = Number((config as any).proactive_interval_min ?? 60)
 let _timer: ReturnType<typeof setInterval> | null = null
@@ -55,6 +56,18 @@ async function collect(): Promise<Finding[]> {
         summary: `github: ${g.unregistered} unregistered repos, ${g.remote_only} remote-only of ${g.total}`,
         detail: { gaps: (g.gaps || []).slice(0, 40) },
       })
+      // unregistered repos → proposal files in sentinal-ops inbox;
+      // operator-gated merge, nothing self-applies
+      const unreg = (g.repos || []).filter((r: any) => r.entity_id == null)
+      const emitted = await emitGapProposals(unreg)
+      if (emitted.files) {
+        out.push({
+          kind: 'proposal-emit',
+          signature: 'emit:proposals',
+          summary: `emitted ${emitted.entities} add-entity proposals across ${emitted.files} inbox file(s)`,
+          detail: emitted,
+        })
+      }
     }
   } catch (e) { /* github credential may be absent — not an error worth recording every run */ }
 
