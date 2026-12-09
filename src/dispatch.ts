@@ -87,6 +87,13 @@ function saveMessage(session: string, role: 'user' | 'assistant', content: strin
     .run(session, role, content.slice(0, 4000))
 }
 
+// System-originated note into a session (e.g. approval resolved) —
+// replays as an assistant turn so follow-ups know the outcome.
+export function sessionNote(session: string, content: string) {
+  if (!session || session === 'direct') return
+  saveMessage(session, 'assistant', `[system] ${content}`.slice(0, 4000))
+}
+
 export interface DispatchResult {
   ok: boolean
   request_id: string

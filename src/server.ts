@@ -344,6 +344,20 @@ const server = createServer(async (req: any, res: any) => {
       }
       db.prepare('UPDATE pending_approvals SET resolved_at=datetime(\'now\'), decision=?, result_json=? WHERE id=?')
         .run(status, JSON.stringify(result), id)
+      // write the outcome back into the originating conversation so the
+      // copilot knows whether its queued action actually ran
+      const sess = (db.prepare('SELECT session FROM audit_log WHERE request_id=? ORDER BY id DESC LIMIT 1').get(row.request_id) as any)?.session
+      if (sess) {
+        const { sessionNote } = await import('./dispatch.ts')
+        const bytes = Number(result?.bytes) || 0
+        const size = bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(bytes / 1e3))}KB`
+        const outcome = status === 'approved_executed'
+          ? `executed — ${size} → ${result?.dst || 'done'}`
+          : status === 'approved_error'
+            ? `approved but errored — ${String(result?.error || '').slice(0, 120)}`
+            : 'rejected by operator'
+        sessionNote(sess, `Approval #${id} (${row.tool_name}) ${outcome}.`)
+      }
       return json(res, 200, { ok: true, id, decision: status, result })
     }
 
