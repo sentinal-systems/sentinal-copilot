@@ -35,8 +35,9 @@
   .hit .p { color:var(--acc); }
   .tag { font-size:11px; color:var(--dim); }
   .opsboard { display:flex; gap:8px; overflow-x:auto; padding:8px 2px; align-items:flex-start; }
-  .opscol { flex:1; min-width:180px; background:#0b1220; border:1px solid var(--border); border-radius:6px; padding:6px; }
-  .opscol h4 { margin:2px 4px 6px; font-size:10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .opscol { flex:1; min-width:180px; background:#0b1220; border:1px solid var(--border); border-radius:6px; padding:6px; display:flex; flex-direction:column; max-height:min(560px,62vh); }
+  .opscol h4 { margin:2px 4px 6px; font-size:10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; flex:none; }
+  .opscol-body { overflow-y:auto; flex:1; min-height:0; }
   .opchip { background:#111a2a; border:1px solid #22304a; border-left:3px solid #8b98a9; border-radius:4px; padding:4px 6px; margin-bottom:5px; font-size:11px; cursor:pointer; }
   .opchip:hover { background:#16203a; }
   .opchip.sel { outline:2px solid var(--acc); background:#16203a; }
@@ -534,7 +535,7 @@ function renderOpsBoard() {
       const qa = opsBoardData.lens[a.id]?.queue?.rank ?? 999, qb = opsBoardData.lens[b.id]?.queue?.rank ?? 999
       return qa - qb || (b.maturity||0) - (a.maturity||0) || a.id.localeCompare(b.id)
     })
-    return `<div class="opscol"><h4>${s} · ${ents.length}</h4>` + ents.map(e => {
+    return `<div class="opscol"><h4>${s} · ${ents.length}</h4><div class="opscol-body">` + ents.map(e => {
       const L = opsBoardData.lens[e.id] || {}
       const badges = []
       if (L.queue?.rank != null) badges.push(`<span class="bdg q">Q${L.queue.rank}</span>`)
@@ -545,7 +546,7 @@ function renderOpsBoard() {
         <b>${escapeHtml(e.id)}</b> <span class="tag">${'★'.repeat(e.maturity || 0)}</span>${badges.join('')}
         <div class="meta" style="color:#9fb0c8;font-size:10px">${fmtK(e.indexed_files)} files${e.cluster ? ' · ' + escapeHtml(e.cluster) : ''}</div>
       </div>`
-    }).join('') + '</div>'
+    }).join('') + `</div></div>`
   }).join('')
 }
 

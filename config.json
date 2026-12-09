@@ -2,6 +2,7 @@
   "port": 8890,
   "host": "127.0.0.1",
   "proactive_interval_min": 60,
+  "reindex_interval_h": 24,
   "models": {
     "router": "qwen2.5:3b",
     "worker": "qwen2.5-coder:7b",
@@ -28,6 +29,7 @@
       "sentinal-systems"
     ]
   },
+  "answer_model": "worker",
   "auto_propose": true,
   "proposal_ignores": [
     "apps",

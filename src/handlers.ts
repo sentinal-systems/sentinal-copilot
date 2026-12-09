@@ -4,9 +4,9 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { open, rename, mkdir, stat, opendir } from 'node:fs/promises'
-import { dirname, resolve, sep, basename, join } from 'node:path'
+import { dirname, resolve, sep, basename, join, isAbsolute } from 'node:path'
 import { config, db } from './db.ts'
-import { findFiles, entityForPath, loadEntityPaths, loadDeclaredRepoMap, filesUnderPath, newestMtimeUnderPath } from './indexer.ts'
+import { findFiles, entityForPath, loadEntityPaths, loadDeclaredRepoMap, filesUnderPath, newestMtimeUnderPath, lastReindex } from './indexer.ts'
 import { ollamaStatus } from './ollama.ts'
 
 const execFileP = promisify(execFile)
@@ -14,6 +14,9 @@ const ALLOWED_ROOTS: string[] = config.allowed_roots
 const LIM = config.limits
 
 export function assertAllowedPath(p: string): string {
+  // absolute paths only — relative paths resolve against the server's
+  // cwd and can sneak estate-adjacent writes past intent
+  if (!isAbsolute(String(p))) throw new Error(`path must be absolute: ${p}`)
   const abs = resolve(String(p))
   const ok = ALLOWED_ROOTS.some((r) => {
     const root = resolve(r).toLowerCase()
@@ -316,13 +319,18 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
           verdict = 'atlas-undercount'
           why = `index has ${indexed - atlasFiles} more files but none are newer than the atlas scan — atlas likely missed them (ignore-set or walk difference)`
         } else {
-          // index behind: did we lose files, or did atlas count phantoms?
+          // index behind: stale index vs deleted files vs atlas phantoms
           const atlasNewest = at?.newest_utc ? new Date(at.newest_utc).getTime() : null
+          const indexAt = lastReindex()?.last_run ? new Date(lastReindex()!.last_run).getTime() : 0
           const symlinks = await findSymlinkDirs(e.path)
           if (symlinks.length) {
             verdict = 'atlas-overcount'
             why = `atlas counted ${symlinks.length} symlinked dir(s) we correctly skip (e.g. ${symlinks[0]}) — its walker follows links, ours doesn't`
             ev.suspect_symlinks = symlinks.slice(0, 5)
+          } else if (indexAt && indexAt < atlasAt) {
+            verdict = 'index-stale'
+            why = `index last ran ${new Date(indexAt).toISOString()} — before the atlas scan; files added since aren't indexed yet. Run POST /estate/reindex`
+            ev.index_last_run = new Date(indexAt).toISOString()
           } else if (newest && atlasNewest && newest < atlasNewest) {
             verdict = 'index-missing-files'
             why = `atlas saw newer content (${at.newest_utc}) than our newest indexed file — files may have been deleted/moved since the scan`

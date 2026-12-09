@@ -275,6 +275,27 @@ export function lastReindex(): IndexStats | null {
   return r ? JSON.parse(r.value) : null
 }
 
+// Scheduled freshness: nothing else triggers reindex, so without this the
+// index silently ages and estate.drift reports false index-missing-files.
+// Called from proactiveRun — daemon hourly, Task Scheduler, and manual all
+// funnel through it. Guarded so overlapping runs can't stack.
+let _reindexInFlight = false
+export async function maybeReindex(minIntervalH = Number(config.reindex_interval_h ?? 24)): Promise<'ran' | 'fresh' | 'busy' | 'disabled'> {
+  if (minIntervalH <= 0) return 'disabled'
+  if (_reindexInFlight) return 'busy'
+  const last = lastReindex()
+  const ageH = last?.last_run ? (Date.now() - new Date(last.last_run).getTime()) / 3600000 : Infinity
+  if (ageH < minIntervalH) return 'fresh'
+  _reindexInFlight = true
+  try {
+    const stats = await reindex((m) => console.log('[index:auto]', m))
+    console.log(`[index:auto] reindex done — ${stats.added} added, ${stats.updated} updated, ${stats.removed} removed in ${Math.round(stats.duration_ms / 1000)}s`)
+    return 'ran'
+  } finally {
+    _reindexInFlight = false
+  }
+}
+
 // --- entity linking: sentinal-ops registry local_path -> entity id ---
 export interface EntityPath {
   id: string; name: string; path: string

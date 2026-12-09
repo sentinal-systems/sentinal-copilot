@@ -137,6 +137,10 @@ async function stageHygieneMoves(): Promise<number> {
 }
 
 export async function proactiveRun(): Promise<{ recorded: number; findings: number; staged?: number }> {
+  // keep the file index fresh — drift verdicts are only meaningful if the
+  // index isn't older than the atlas scan that produced them
+  const { maybeReindex } = await import('./indexer.ts')
+  await maybeReindex().catch((e) => { _lastError = `reindex: ${String(e).slice(0, 200)}` })
   const findings = await collect()
   const staged = await stageHygieneMoves().catch(() => 0)
   // unregistered local project dirs -> add-entity proposals (auto-propagation)
