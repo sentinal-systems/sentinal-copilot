@@ -571,10 +571,22 @@ export async function estateMoveFile(args: { src: string; dst: string }) {
   } catch (e: any) {
     if (e?.code !== 'EXDEV') throw e
     // cross-device (e.g. C: -> D:): rename(2) can't span volumes —
-    // copy then unlink. preserveTimestamps keeps mtime for drift/index.
-    const { cp, rm } = await import('node:fs/promises')
-    await cp(src, dst, { preserveTimestamps: true })
-    await rm(src)
+    // copy then unlink. AV/indexer briefly locks fresh multi-GB files
+    // (EBUSY/EPERM), so retry the copy and the source unlink.
+    const { cp, rm, stat: st } = await import('node:fs/promises')
+    const retry = { maxRetries: 5, retryDelay: 2000 }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await cp(src, dst, { preserveTimestamps: true, force: true })
+        break
+      } catch (ce: any) {
+        if (!['EBUSY', 'EPERM', 'EACCES'].includes(ce?.code) || attempt >= 4) throw ce
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)))
+      }
+    }
+    const [ss, ds] = await Promise.all([st(src), st(dst)])
+    if (ss.size !== ds.size) throw new Error(`copy size mismatch: ${ss.size} != ${ds.size}`)
+    await rm(src, retry)
   }
   return { moved: true, src, dst, bytes: (await stat(dst)).size }
 }
