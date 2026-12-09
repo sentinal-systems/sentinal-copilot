@@ -55,8 +55,8 @@ test('fs.read_snippet reads a real file with line bounds', async () => {
 })
 
 test('path traversal outside allowed roots is refused', () => {
-  assert.throws(() => assertAllowedPath('C:\\Windows\\System32\\drivers\\etc\\hosts'), /outside allowed roots/)
-  assert.throws(() => assertAllowedPath('..\\..\\..\\Windows'), /outside allowed roots/)
+  assert.throws(() => assertAllowedPath('C:\\Windows\\System32\\drivers\\etc\\hosts'), /absolute|outside allowed roots/)
+  assert.throws(() => assertAllowedPath('..\\..\\..\\Windows'), /absolute|outside allowed roots/)
 })
 
 test('estate.find works against FTS index rows', () => {

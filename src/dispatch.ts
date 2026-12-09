@@ -101,17 +101,24 @@ export function sessionNote(session: string, content: string) {
 // Entity-aware context: prompts that mention a registered entity get its
 // registry card injected, so answers reason over estate metadata rather
 // than generic knowledge. Capped at 3 entities to bound prompt mass.
+// Word-boundary entity matching, exported for regression tests —
+// 'resonate' must NOT match 'resonatex', 'xt resonatex!' must.
+export function entityMentions<T extends { id: string; name?: string }>(prompt: string, ents: T[]): T[] {
+  const p = prompt.toLowerCase()
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return ents.filter((e) => {
+    const id = String(e.id || '').toLowerCase()
+    const name = String(e.name || '').toLowerCase()
+    const idRe = id.length > 2 ? new RegExp(`(^|[^a-z0-9])${esc(id)}([^a-z0-9]|$)`) : null
+    const nameRe = name.length > 3 ? new RegExp(`(^|[^a-z0-9])${esc(name)}([^a-z0-9]|$)`) : null
+    return (idRe && idRe.test(p)) || (nameRe && nameRe.test(p))
+  }).slice(0, 3)
+}
+
 async function estateContext(prompt: string): Promise<string> {
   try {
     const ents = await loadEntityPaths()
-    const p = prompt.toLowerCase()
-    const hits = ents.filter((e) => {
-      const id = String(e.id || '').toLowerCase()
-      const name = String(e.name || '').toLowerCase()
-      const idRe = id.length > 2 ? new RegExp(`(^|[^a-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`) : null
-      const nameRe = name.length > 3 ? new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`) : null
-      return (idRe && idRe.test(p)) || (nameRe && nameRe.test(p))
-    }).slice(0, 3)
+    const hits = entityMentions(prompt, ents)
     if (!hits.length) return ''
     return '[estate context — registry cards for entities mentioned]\n' + hits.map((e) =>
       `- ${e.id} (${e.state || '?'}/${e.lane || '?'}, maturity ${e.maturity || 0}): ${(e.summary || 'no summary').slice(0, 200)}` +
@@ -189,7 +196,24 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       // single-tool dispatch with a digested result: the 7B worker already
       // wrote a faithful answer from the full payload — prefer it over the
       // 3B router's paraphrase of the digest
-      const finalText = (toolsExecuted === 1 && workerAnswer) ? workerAnswer : String(call.final).trim()
+      let finalText = (toolsExecuted === 1 && workerAnswer) ? workerAnswer : String(call.final).trim()
+      // 3B router is for routing, not prose — non-trivial answers go to
+      // the 7B worker with conversation + tool context. Router final is
+      // the fallback on worker failure. config.answer_model: 'worker'|'router'
+      if (((config as any).answer_model || 'worker') === 'worker') {
+        try {
+          const toolCtx = messages
+            .filter((m) => m.role === 'user' && (m.content.startsWith('Tool result:') || m.content.startsWith('Tool error:')))
+            .map((m) => m.content.slice(0, 6000)).join('\n')
+          const histTxt = history.map((h) => `${h.role === 'user' ? 'User' : 'Copilot'}: ${h.content}`).join('\n').slice(0, 3000)
+          const wr = await workerChat([
+            { role: 'system', content: 'You are Sentinal Copilot for the Sentinal estate (sentinal-systems.uk). Answer the question briefly and accurately using ONLY the conversation and tool outputs provided. Cite tool names when relevant. Never invent facts.' },
+            { role: 'user', content: `Question: ${prompt}\n\nRecent conversation:\n${histTxt || '(none)'}\n\nTool outputs:\n${toolCtx || '(none — answered from context/knowledge)'}${ctx ? `\n\n${ctx}` : ''}` },
+          ])
+          const wt = String(wr.text || '').trim()
+          if (wt.length > 3) finalText = wt
+        } catch { /* keep router final */ }
+      }
       // degenerate final: empty, bare tool name, narration instead of answer — nudge
       const isToolName = tools.has(finalText)
       const isNarration = /^(i will|i'll|let me|i am going|to (get|answer|check|use|find)|sure[,!]|okay[,!]|first,? i)/i.test(finalText)

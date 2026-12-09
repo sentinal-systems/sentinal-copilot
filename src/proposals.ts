@@ -20,9 +20,9 @@ const MAX_FILES_PER_RUN = 3
 // operator-curated: dir/repo names that should never be proposed
 // (rejected non-projects, noise folders, deliberate exclusions)
 const IGNORES = new Set((((config as any).proposal_ignores) || []).map((s: any) => String(s).toLowerCase()))
-const isIgnored = (name: string) => IGNORES.has(String(name).toLowerCase()) || IGNORES.has(slug(name))
+export const isIgnored = (name: string) => IGNORES.has(String(name).toLowerCase()) || IGNORES.has(slug(name))
 
-const slug = (s: string) =>
+export const slug = (s: string) =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'repo'
 
 const parseJsonBom = (s: string) => JSON.parse(s.replace(/^﻿/, ''))
