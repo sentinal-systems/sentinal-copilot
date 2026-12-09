@@ -566,6 +566,15 @@ export async function estateMoveFile(args: { src: string; dst: string }) {
   const dst = assertAllowedPath(args.dst)
   if (src === dst) throw new Error('src and dst identical')
   await mkdir(dirname(dst), { recursive: true })
-  await rename(src, dst)
+  try {
+    await rename(src, dst)
+  } catch (e: any) {
+    if (e?.code !== 'EXDEV') throw e
+    // cross-device (e.g. C: -> D:): rename(2) can't span volumes —
+    // copy then unlink. preserveTimestamps keeps mtime for drift/index.
+    const { cp, rm } = await import('node:fs/promises')
+    await cp(src, dst, { preserveTimestamps: true })
+    await rm(src)
+  }
   return { moved: true, src, dst, bytes: (await stat(dst)).size }
 }
