@@ -66,6 +66,8 @@
     <h2 style="margin-top:14px">Estate search</h2>
     <div class="row"><input id="q" placeholder="filename / content FTS5 query — or describe a file's purpose for semantic"><button onclick="estateSearch()">Find</button><label class="muted" style="font-size:11px"><input type="checkbox" id="sem"> semantic</label></div>
     <div id="searchOut"></div>
+    <h2 style="margin-top:14px">Proactive feed</h2>
+    <div id="proactiveFeed"><span class="muted">…</span></div>
   </section>
   <section>
     <h2>GPU / Models</h2>
@@ -529,6 +531,12 @@ async function loadProactive() {
     $('proactiveOut').innerHTML = f.length ? '<b>proactive</b> ' + f.slice(0,4).map(x =>
       `<div class="hit" style="margin:3px 0"><span class="tag">${x.kind}</span> ${x.summary} <span class="muted">×${x.seen_count}</span></div>`).join('')
       : '<span class="muted">proactive: all clear</span>'
+    // standing 'proactive' conversation — the copilot's own notebook
+    const m = await fetch('/conversations/proactive').then(j)
+    const msgs = (m.messages || []).slice(-8)
+    $('proactiveFeed').innerHTML = msgs.length ? msgs.map(x =>
+      `<div class="hit" style="margin:3px 0"><span class="muted">${(x.ts||'').slice(5,16)}</span> ${esc(String(x.content).replace(/^\[system\] /,''))}</div>`).join('')
+      : '<span class="muted">no observations yet</span>'
   } catch(e) { /* proactive optional */ }
 }
 
