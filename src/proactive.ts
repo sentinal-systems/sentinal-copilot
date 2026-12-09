@@ -145,13 +145,14 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
     VALUES(?,?,?,?,?,?,?,0)`)
   const bump = db.prepare(`UPDATE proactive_findings SET last_seen=?, seen_count=seen_count+1, summary=?, detail_json=? WHERE kind=? AND signature=? AND resolved=0`)
   const resolve = db.prepare(`UPDATE proactive_findings SET resolved=1 WHERE kind=? AND signature=? AND resolved=0`)
+  const newFindings: Finding[] = []
   db.exec('BEGIN')
   try {
     for (const f of findings) {
       seenSigs.add(`${f.kind}|${f.signature}`)
       const sigHash = createHash('sha1').update(f.signature).digest('hex').slice(0, 16)
       const r = bump.run(now, f.summary, JSON.stringify(f.detail || null), f.kind, sigHash)
-      if (!r.changes) ins.run(f.kind, sigHash, f.summary, JSON.stringify(f.detail || null), now, now, 1)
+      if (!r.changes) { ins.run(f.kind, sigHash, f.summary, JSON.stringify(f.detail || null), now, now, 1); newFindings.push(f) }
     }
     // resolve open findings of these kinds whose signature no longer appears
     for (const kind of ['estate-drift', 'github-gaps', 'ops-digest']) {
@@ -165,6 +166,15 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
   } catch (e) {
     db.exec('ROLLBACK')
     throw e
+  }
+  // new findings + staged moves get a voice: a note into the standing
+  // 'proactive' conversation, so "what have you noticed?" is answerable
+  if (newFindings.length || staged) {
+    const { sessionNote } = await import('./dispatch.ts')
+    const parts: string[] = []
+    if (newFindings.length) parts.push(`${newFindings.length} new finding(s): ` + newFindings.map((f) => f.summary).join(' · '))
+    if (staged) parts.push(`staged ${staged} hygiene move approval(s) — awaiting your decision in the HUD`)
+    sessionNote('proactive', `Proactive check: ${parts.join('. ')}.`)
   }
   _lastRun = now
   return { recorded: findings.length, findings: findings.length, staged }

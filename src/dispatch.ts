@@ -91,6 +91,7 @@ function saveMessage(session: string, role: 'user' | 'assistant', content: strin
 // replays as an assistant turn so follow-ups know the outcome.
 export function sessionNote(session: string, content: string) {
   if (!session || session === 'direct') return
+  ensureConversation(session, content.slice(0, 80))
   saveMessage(session, 'assistant', `[system] ${content}`.slice(0, 4000))
 }
 
