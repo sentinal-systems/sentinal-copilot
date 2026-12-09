@@ -92,6 +92,10 @@
     <div style="display:flex;align-items:center;gap:8px">
       <button id="tmBackBtn" onclick="tmBack()" style="display:none;padding:1px 8px;font-size:11px">← back</button>
       <div id="tmBread" class="muted" style="font-size:11px;margin-top:4px"></div>
+      <span style="margin-left:auto;font-size:10px">
+        <button id="tmModeIdx" onclick="tmSetMode('index')" style="padding:1px 7px;font-size:10px">index</button>
+        <button id="tmModeAtlas" onclick="tmSetMode('atlas')" style="padding:1px 7px;font-size:10px">atlas</button>
+      </span>
     </div>
     <div id="moireReadout" class="muted" style="font-size:11px;margin-top:2px">treemap — click a tile to descend · fill = state · border = drift · hover for detail</div>
     <div class="muted" style="font-size:10px;margin-top:2px">
@@ -308,7 +312,7 @@ async function loadOpsSummary() {
 // Level 0 = registry entities (state fill, drift border, atlas counts).
 // Click a tile to descend into its subdirectories (/estate/tree), breadcrumb
 // to ascend. '(root)' buckets and leaves are selectable, not expandable.
-let tmItems = [], tmHover = -1, tmSel = -1, tmStack = []
+let tmItems = [], tmHover = -1, tmSel = -1, tmStack = [], tmMode = 'index' // index | atlas
 const MOIRE_STATE_COLOR = { released:'#5ef0a0', product:'#6db6ff', pipeline:'#b48cff', 'r-d':'#8b98a9', spike:'#8b98a9', archived:'#4a5568' }
 const LANE_COLOR = { product:'#59d0c0', pipeline:'#b48cff', 'r-d':'#6f9fff', infra:'#f0a35e', 'private-rd':'#e0708a', archived:'#4a5568' }
 const TM_DEFAULT = 'atlas treemap — click to descend · fill = state · border = index-vs-atlas drift · hover for detail'
@@ -338,13 +342,20 @@ async function tmLoadLevel() {
       const r = await fetch('/ops/entities').then(j)
       tmItems = (r.entities || [])
         .filter(e => (e.indexed_files || 0) + (e.atlas_files || 0) > 0)
-        .map(e => ({
-          label: e.id, sub: e.name, count: e.indexed_files, atlas: e.atlas_files,
+        .map(e => {
+          const atlasMode = tmMode === 'atlas' && e.atlas_bytes != null
+          return {
+          label: e.id, sub: e.name,
+          count: atlasMode ? null : e.indexed_files,
+          atlas: e.atlas_files, atlas_bytes: e.atlas_bytes ?? null,
           bytes: null, drift: e.drift_pct, state: e.state, lane: e.lane,
           cluster: e.cluster, next_gate: e.next_gate, repos: e.repos,
           entity: e,
-          path: e.path, expandable: true, _v: Math.log1p(Math.max(e.indexed_files||0, e.atlas_files||0, 1)),
-        }))
+          path: e.path, expandable: true,
+          _v: Math.log1p(Math.max(atlasMode ? e.atlas_bytes : 0, e.indexed_files || 0, e.atlas_files || 0, 1)),
+          _atlasMode: atlasMode,
+          }
+        })
         .sort((a,b) => b._v - a._v)
     } else {
       const cur = tmStack[tmStack.length-1]
@@ -387,6 +398,16 @@ function tmBack() {
 }
 window.tmBack = tmBack
 
+function tmSetMode(m) {
+  tmMode = m
+  const on = 'background:#22304a;color:#e8eef7', off = ''
+  $('tmModeIdx').style.cssText = `padding:1px 7px;font-size:10px;${m === 'index' ? on : off}`
+  $('tmModeAtlas').style.cssText = `padding:1px 7px;font-size:10px;${m === 'atlas' ? on : off}`
+  if (tmStack.length === 0) tmLoadLevel() // atlas mode is entity-level only
+}
+window.tmSetMode = tmSetMode
+tmSetMode('index')
+
 // jump the treemap straight to an entity's directory (from ops board)
 function tmJumpEntity(id) {
   const e = (opsBoardData?.entities || []).find(x => x.id === id)
@@ -425,7 +446,7 @@ function tmDraw() {
     if ((r.w > 74 && r.h > 30) || narrow) {
       ctx.fillStyle = '#e8eef7'
       const label = t.label.length > 16 ? t.label.slice(0,15)+'…' : t.label
-      const meta = isEnt ? `${fmtK(t.count)} idx · ${fmtK(t.atlas)} atlas` : `${fmtK(t.count)} files${t.bytes? ' · '+fmtB(t.bytes):''}`
+      const meta = isEnt ? (t._atlasMode ? `${fmtB(t.atlas_bytes)} · ${fmtK(t.atlas)} atlas files` : `${fmtK(t.count)} idx · ${fmtK(t.atlas)} atlas`) : `${fmtK(t.count)} files${t.bytes? ' · '+fmtB(t.bytes):''}`
       const dr = isEnt && t.drift != null && Math.abs(t.drift) > 3 ? ` · ${t.drift>0?'+':''}${t.drift}%` : ''
       if (narrow) {
         ctx.save(); ctx.translate(r.x + r.w/2, r.y + r.h - 6); ctx.rotate(-Math.PI/2)
@@ -450,7 +471,9 @@ function tmDraw() {
   if (!t) { $('moireReadout').innerHTML = TM_DEFAULT; return }
   let html = `<b>${escapeHtml(t.label)}</b>${t.sub ? ' · ' + escapeHtml(t.sub) : ''}`
   if (tmStack.length === 0) {
-    html += ` · ${t.state||'?'} — indexed <b>${(t.count||0).toLocaleString()}</b> vs atlas <b>${(t.atlas||0).toLocaleString()}</b>` +
+    html += t._atlasMode
+      ? ` · atlas <b>${fmtB(t.atlas_bytes)}</b> · <b>${(t.atlas||0).toLocaleString()}</b> files`
+      : ` · ${t.state||'?'} — indexed <b>${(t.count||0).toLocaleString()}</b> vs atlas <b>${(t.atlas||0).toLocaleString()}</b>` +
       (t.drift != null ? ` · drift <b style="color:${Math.abs(t.drift)>3?'var(--bad)':'var(--ok)'}">${t.drift>0?'+':''}${t.drift}%</b>` : ' · no atlas row')
   } else {
     html += ` · <b>${(t.count||0).toLocaleString()}</b> files${t.bytes? ' · '+fmtB(t.bytes):''} — click to descend`

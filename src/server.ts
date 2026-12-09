@@ -212,7 +212,7 @@ const server = createServer(async (req: any, res: any) => {
             id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
             cluster: e.cluster ?? null, next_gate: e.next_gate ?? null, repos: e.repos || null,
             registry_file: e.registry_file, path: e.path,
-            indexed_files: idx, atlas_files: af,
+            indexed_files: idx, atlas_files: af, atlas_bytes: at?.bytes ?? null,
             drift_pct: af ? Math.round(((idx - af) / af) * 100) : null,
           }
         })
