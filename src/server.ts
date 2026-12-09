@@ -8,6 +8,7 @@
 // POST /estate/reindex
 
 import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -279,10 +280,23 @@ const server = createServer(async (req: any, res: any) => {
     // --- POST endpoints ---
     if (req.method === 'POST' && p.startsWith('/tool/')) {
       const name = decodeURIComponent(p.slice(6))
-      const args = await body(req)
+      const bodyArgs = await body(req)
       const t0 = Date.now()
       try {
-        const result = await executeTool(name, args)
+        // T1/T2 tools must never execute silently via the direct endpoint —
+        // same approval gate as dispatch. `confirm:true` in the body is the
+        // operator override (stripped before schema validation).
+        const { confirm, ...toolArgs } = bodyArgs || {}
+        const t = getTool(name)
+        if (t && (t.safety_tier === 'T1' || t.safety_tier === 'T2') && confirm !== true) {
+          const requestId = randomUUID()
+          const ins = db.prepare('INSERT INTO pending_approvals(request_id,tool_name,args_json) VALUES(?,?,?)')
+            .run(requestId, name, JSON.stringify(toolArgs))
+          db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+            .run(requestId, 'direct', `/tool/${name}`, 'direct', '{}', name, t.safety_tier, 'pending_approval', Date.now() - t0)
+          return json(res, 200, { ok: true, tool: name, needs_approval: { id: Number(ins.lastInsertRowid), tool: name, args: toolArgs }, latency_ms: Date.now() - t0 })
+        }
+        const result = await executeTool(name, toolArgs)
         return json(res, 200, { ok: true, tool: name, latency_ms: Date.now() - t0, result })
       } catch (e) {
         return json(res, 400, { ok: false, tool: name, error: String(e) })
