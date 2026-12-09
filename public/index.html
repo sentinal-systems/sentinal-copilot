@@ -39,6 +39,7 @@
   .opscol h4 { margin:2px 4px 6px; font-size:10px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
   .opchip { background:#111a2a; border:1px solid #22304a; border-left:3px solid #8b98a9; border-radius:4px; padding:4px 6px; margin-bottom:5px; font-size:11px; cursor:pointer; }
   .opchip:hover { background:#16203a; }
+  .opchip.sel { outline:2px solid var(--acc); background:#16203a; }
   .opchip .bdg { display:inline-block; background:#0b1220; border:1px solid #2c3a55; border-radius:3px; padding:0 3px; margin-left:3px; font-size:9px; color:var(--dim); }
   .opchip .bdg.q { color:var(--acc); border-color:var(--acc); }
   .opchip .bdg.bad { color:var(--bad); border-color:var(--bad); }
@@ -472,6 +473,8 @@ $('moire').addEventListener('click', (ev) => {
   const my = (ev.clientY - r.top) * ($('moire').height / r.height)
   const t = tmItems.find(t => { const b = t._r; return b && mx >= b.x && mx <= b.x+b.w && my >= b.y && my <= b.y+b.h })
   if (!t) return
+  // drilling into a root entity → highlight its ops board chip too
+  if (tmStack.length === 0 && t.entity) highlightOpsChip(t.entity.id || t.label)
   if (t.expandable && t.path) {
     tmStack.push({ label: t.label, path: t.path })
     tmLoadLevel()
@@ -515,7 +518,7 @@ function renderOpsBoard() {
       if (L.remote_repos) badges.push(`<span class="bdg">GH${L.remote_repos}</span>`)
       if (L.findings?.length) badges.push(`<span class="bdg ${L.worst_finding >= 3 ? 'bad' : ''}">!${L.findings.length}</span>`)
       if (e.drift_pct != null && Math.abs(e.drift_pct) > 3) badges.push(`<span class="bdg">${e.drift_pct > 0 ? '+' : ''}${e.drift_pct}%</span>`)
-      return `<div class="opchip" style="border-left-color:${LANE_COLOR[e.lane] || '#8b98a9'}" onclick="opsPick('${e.id}')">
+      return `<div class="opchip" data-eid="${escapeHtml(e.id)}" style="border-left-color:${LANE_COLOR[e.lane] || '#8b98a9'}" onclick="opsPick('${e.id}')">
         <b>${escapeHtml(e.id)}</b> <span class="tag">${'★'.repeat(e.maturity || 0)}</span>${badges.join('')}
         <div class="meta" style="color:#9fb0c8;font-size:10px">${fmtK(e.indexed_files)} files${e.cluster ? ' · ' + escapeHtml(e.cluster) : ''}</div>
       </div>`
@@ -523,9 +526,22 @@ function renderOpsBoard() {
   }).join('')
 }
 
+// cross-highlight: ops chip <-> treemap tile for the same entity
+function highlightOpsChip(id) {
+  document.querySelectorAll('.opchip.sel').forEach(c => c.classList.remove('sel'))
+  const chip = document.querySelector(`.opchip[data-eid="${CSS.escape(String(id))}"]`)
+  if (chip) { chip.classList.add('sel'); chip.scrollIntoView({ block: 'nearest' }) }
+}
+function highlightTreemap(id) {
+  if (tmStack.length !== 0) return // entity tiles only exist at root level
+  const i = tmItems.findIndex(t => (t.entity && t.entity.id === id) || t.label === id)
+  if (i >= 0) { tmSel = i; tmDraw() }
+}
+
 function opsPick(id) {
   const e = (opsBoardData?.entities || []).find(x => x.id === id)
   if (!e) return
+  highlightOpsChip(id); highlightTreemap(id)
   const L = opsBoardData?.lens?.[id] || {}
   const esc = escapeHtml
   const repoNames = e.repos ? Object.values(e.repos).filter(Boolean).join(', ') : ''
