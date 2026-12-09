@@ -3,7 +3,7 @@
   "host": "127.0.0.1",
   "proactive_interval_min": 60,
   "models": {
-    "router": "qwen2.5-coder:7b",
+    "router": "qwen2.5:3b",
     "worker": "qwen2.5-coder:7b",
     "embed": "nomic-embed-text"
   },
@@ -24,6 +24,8 @@
   "airgap": false,
   "ollama_host": "http://localhost:11434",
   "github": {
-    "orgs": ["sentinal-systems"]
+    "orgs": [
+      "sentinal-systems"
+    ]
   }
 }
