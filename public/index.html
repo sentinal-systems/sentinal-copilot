@@ -88,7 +88,10 @@
     <div id="opsSummary" class="muted">…</div>
     <div id="proactiveOut" style="margin-top:6px"></div>
     <canvas id="moire" width="1280" height="300" style="width:100%;height:300px;display:block;background:#070b12;border:1px solid var(--border);border-radius:6px;margin-top:8px;cursor:crosshair"></canvas>
-    <div id="tmBread" class="muted" style="font-size:11px;margin-top:4px"></div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <button id="tmBackBtn" onclick="tmBack()" style="display:none;padding:1px 8px;font-size:11px">← back</button>
+      <div id="tmBread" class="muted" style="font-size:11px;margin-top:4px"></div>
+    </div>
     <div id="moireReadout" class="muted" style="font-size:11px;margin-top:2px">treemap — click a tile to descend · fill = state · border = drift · hover for detail</div>
     <div class="muted" style="font-size:10px;margin-top:2px">
       state:
@@ -367,6 +370,7 @@ function tmCrumb() {
       : `<a href="#" onclick="tmGoto(${i});return false" style="color:var(--acc,#6db6ff)">${esc(s.label)}</a>`)
   })
   $('tmBread').innerHTML = parts.join(' ')
+  const bb = $('tmBackBtn'); if (bb) bb.style.display = tmStack.length ? '' : 'none'
 }
 const escapeHtml = (s) => String(s||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
 
@@ -376,6 +380,21 @@ function tmGoto(i) {
   tmLoadLevel()
 }
 window.tmGoto = tmGoto
+
+function tmBack() {
+  if (tmStack.length) { tmStack.pop(); tmLoadLevel() }
+}
+window.tmBack = tmBack
+
+// jump the treemap straight to an entity's directory (from ops board)
+function tmJumpEntity(id) {
+  const e = (opsBoardData?.entities || []).find(x => x.id === id)
+  if (!e || !e.path) return
+  tmStack = [{ label: e.id, path: e.path }]
+  tmLoadLevel()
+  $('moire').scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+window.tmJumpEntity = tmJumpEntity
 
 function tmDraw() {
   const cv = $('moire'); if (!cv) return
@@ -520,7 +539,9 @@ function opsPick(id) {
     (L.findings || []).slice(0, 4).map(f => `<span class="muted">⚠ ${esc(String(f.msg || '').slice(0, 120))}</span><br>`).join('') +
     (L.remote_repos ? `<span class="muted">${L.remote_repos} remote-only github repo(s)</span><br>` : '') +
     `<span class="muted">${(e.indexed_files || 0).toLocaleString()} indexed vs ${(e.atlas_files ?? '—')} atlas` +
-    (e.drift_pct != null ? ` · drift ${e.drift_pct > 0 ? '+' : ''}${e.drift_pct}%` : '') + ` · ${esc(e.path || '')}</span>`
+    (e.drift_pct != null ? ` · drift ${e.drift_pct > 0 ? '+' : ''}${e.drift_pct}%` : '') + ` · ${esc(e.path || '')}</span>` +
+    (e.path ? ` <button onclick="tmJumpEntity('${String(e.id).replace(/'/g, '')}')" style="padding:1px 8px;font-size:10px;margin-left:6px">browse files ↓</button>` : '') +
+    ` <button onclick="$('opsDetail').style.display='none'" style="padding:1px 8px;font-size:10px;margin-left:4px">✕</button>`
 }
 window.opsPick = opsPick
 
@@ -550,7 +571,7 @@ async function loadOpsEntities() {
   $('opsEntities').innerHTML = (r.entities||[]).map(e => {
     const d = e.drift_pct
     const dc = d==null ? 'var(--dim)' : Math.abs(d)<=3 ? 'var(--ok)' : d>0 ? 'var(--warn)' : 'var(--bad)'
-    return `<div class="hit"><span class="p">${e.id}</span> <span class="tag">${e.state||'?'} · ${e.lane||'?'} · ${e.registry_file||'?'} · idx ${e.indexed_files.toLocaleString()} / atlas ${e.atlas_files??'—'} · <span style="color:${dc}">${d==null?'—':d+'%'}</span></span><br><span class="muted">${e.path}</span></div>`
+    return `<div class="hit" style="cursor:pointer" onclick="opsPick('${e.id}')"><span class="p">${e.id}</span> <span class="tag">${e.state||'?'} · ${e.lane||'?'} · ${e.registry_file||'?'} · idx ${e.indexed_files.toLocaleString()} / atlas ${e.atlas_files??'—'} · <span style="color:${dc}">${d==null?'—':d+'%'}</span></span><br><span class="muted">${e.path}</span></div>`
   }).join('') || '<span class="muted">no entities</span>'
 }
 async function loadAudit() {
