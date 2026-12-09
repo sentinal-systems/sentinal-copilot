@@ -2,7 +2,7 @@
 // records findings so drift/gaps surface without being asked. Dedupes by
 // signature: same finding set bumps seen_count instead of spamming rows.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { db, config } from './db.ts'
 import { opsDigest, estateDrift, githubRepos } from './handlers.ts'
 import { emitGapProposals } from './proposals.ts'
@@ -23,7 +23,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS proactive_findings(
   seen_count INTEGER NOT NULL DEFAULT 1,
   resolved INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_pf_kind ON proactive_findings(kind, resolved);`)
+CREATE INDEX IF NOT EXISTS idx_pf_kind ON proactive_findings(kind, resolved);
+CREATE TABLE IF NOT EXISTS auto_staged(
+  src TEXT PRIMARY KEY,
+  approval_id INTEGER,
+  staged_at INTEGER NOT NULL
+);`)
 
 interface Finding { kind: string; signature: string; summary: string; detail?: unknown }
 
@@ -90,8 +95,50 @@ async function collect(): Promise<Finding[]> {
   return out
 }
 
-export async function proactiveRun(): Promise<{ recorded: number; findings: number }> {
+// --- hygiene auto-staging ---
+// config.hygiene.rules: [{ext, older_than_days}] — matching index files
+// get estate.move_file approvals queued (never executed). Rejections are
+// remembered in auto_staged: a "no" is permanent for that path.
+async function stageHygieneMoves(): Promise<number> {
+  const h = (config as any).hygiene
+  if (!h?.enabled || !Array.isArray(h.rules) || !h.rules.length) return 0
+  const dstRoot = String(h.dst_root || 'D:\\Home Projects\\_archive')
+  const maxPerRun = Math.min(Number(h.max_per_run) || 10, 25)
+  const now = Date.now()
+  let staged = 0
+  for (const rule of h.rules) {
+    if (staged >= maxPerRun) break
+    const ext = String(rule.ext || '').toLowerCase()
+    const days = Number(rule.older_than_days) || 30
+    if (!ext.startsWith('.')) continue
+    const cutoff = now - days * 86400_000
+    const rows = db.prepare(
+      `SELECT path FROM estate_files
+       WHERE lower(ext)=? AND size_bytes>0 AND mtime_ms<? AND path NOT LIKE '%\\_archive\\%'
+       ORDER BY mtime_ms ASC LIMIT ?`
+    ).all(ext, cutoff, maxPerRun - staged + 50) as any[]
+    for (const r of rows) {
+      if (staged >= maxPerRun) break
+      const src = r.path
+      if (db.prepare('SELECT 1 FROM auto_staged WHERE src=?').get(src)) continue
+      // mirror the source path under dst_root to avoid collisions
+      const dst = dstRoot + src.replace(/^[A-Za-z]:/, '')
+      const requestId = randomUUID()
+      const ins = db.prepare('INSERT INTO pending_approvals(request_id,tool_name,args_json) VALUES(?,?,?)')
+        .run(requestId, 'estate.move_file', JSON.stringify({ src, dst }))
+      db.prepare('INSERT INTO auto_staged(src,approval_id,staged_at) VALUES(?,?,?)')
+        .run(src, Number(ins.lastInsertRowid), now)
+      db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(requestId, 'proactive', 'hygiene auto-stage', 'proactive', '{}', 'estate.move_file', 'T1', 'auto_staged', null)
+      staged++
+    }
+  }
+  return staged
+}
+
+export async function proactiveRun(): Promise<{ recorded: number; findings: number; staged?: number }> {
   const findings = await collect()
+  const staged = await stageHygieneMoves().catch(() => 0)
   const now = Date.now()
   const seenSigs = new Set<string>()
   const ins = db.prepare(`INSERT INTO proactive_findings(kind,signature,summary,detail_json,first_seen,last_seen,seen_count,resolved)
@@ -120,7 +167,7 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
     throw e
   }
   _lastRun = now
-  return { recorded: findings.length, findings: findings.length }
+  return { recorded: findings.length, findings: findings.length, staged }
 }
 
 export function proactiveStatus() {

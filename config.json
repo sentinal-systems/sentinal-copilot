@@ -27,5 +27,14 @@
     "orgs": [
       "sentinal-systems"
     ]
+  },
+  "hygiene": {
+    "enabled": true,
+    "dst_root": "D:\\Home Projects\\_archive",
+    "max_per_run": 10,
+    "rules": [
+      { "ext": ".tmp", "older_than_days": 30 },
+      { "ext": ".bak", "older_than_days": 30 }
+    ]
   }
 }
