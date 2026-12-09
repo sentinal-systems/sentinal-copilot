@@ -216,8 +216,11 @@ $('ttsBtn').onclick = () => { const t=$('dispatchOut').textContent; if(t && t!==
 async function dispatch() {
   const prompt = $('prompt').value.trim(); if(!prompt) return
   $('dispatchOut').textContent = '…'
+  // stable per-browser session → copilot remembers this conversation
+  let sid = localStorage.getItem('copilot_session')
+  if (!sid) { sid = crypto.randomUUID(); localStorage.setItem('copilot_session', sid) }
   const r = await fetch('/dispatch', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({prompt, confirm: $('confirm').checked})}).then(j)
+    body: JSON.stringify({prompt, session: sid, confirm: $('confirm').checked})}).then(j)
   $('dispatchOut').textContent = JSON.stringify(r, null, 2)
   if (r.answer) speak(r.answer)
   refresh()

@@ -131,6 +131,20 @@ const server = createServer(async (req: any, res: any) => {
       return json(res, 200, { approvals: rows })
     }
 
+    if (req.method === 'GET' && p === '/conversations') {
+      const rows = db.prepare(`SELECT c.id, c.title, c.created,
+        (SELECT COUNT(*) FROM messages m WHERE m.session=c.id) AS messages,
+        (SELECT MAX(ts) FROM messages m WHERE m.session=c.id) AS last_active
+        FROM conversations c ORDER BY last_active DESC LIMIT 50`).all()
+      return json(res, 200, { conversations: rows })
+    }
+
+    if (req.method === 'GET' && p.startsWith('/conversations/')) {
+      const sid = decodeURIComponent(p.slice('/conversations/'.length))
+      const rows = db.prepare('SELECT id,role,content,ts FROM messages WHERE session=? ORDER BY id LIMIT 500').all(sid)
+      return json(res, 200, { session: sid, messages: rows })
+    }
+
     if (req.method === 'GET' && p === '/estate/search') {
       const q = url.searchParams.get('q') || ''
       const root_alias = url.searchParams.get('root_alias') || undefined

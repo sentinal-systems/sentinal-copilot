@@ -9,6 +9,7 @@ import { toolManifestForPrompt, getTool, gateCheck, executeTool, tools } from '.
 const MAX_HOPS: number = config.limits.max_hops
 const MAX_PROMPT: number = config.limits.max_prompt_chars
 const MAX_RESULT: number = config.limits.max_result_chars || 8000
+const HISTORY_MSGS = 8 // ~4 turns of session memory fed back to the router
 
 const ROUTING_SCHEMA = {
   type: 'object',
@@ -63,9 +64,33 @@ function systemPrompt(): string {
   ].join('\n')
 }
 
+// --- session memory (L2 conversations/messages) ---
+// Turns are persisted per session; the last few are replayed to the
+// router so follow-ups ("it", "that repo", "and the other one") resolve.
+// Routing stays stateless-per-call otherwise — history is just context.
+
+function loadHistory(session: string): { role: string; content: string }[] {
+  const rows = db.prepare('SELECT role,content FROM messages WHERE session=? ORDER BY id DESC LIMIT ?')
+    .all(session, HISTORY_MSGS) as any[]
+  return rows.reverse()
+    .filter((r) => r.role === 'user' || r.role === 'assistant')
+    .map((r) => ({ role: r.role, content: String(r.content).slice(0, 400) }))
+}
+
+function ensureConversation(session: string, title: string) {
+  db.prepare('INSERT OR IGNORE INTO conversations(id,title) VALUES(?,?)')
+    .run(session, title.slice(0, 80))
+}
+
+function saveMessage(session: string, role: 'user' | 'assistant', content: string) {
+  db.prepare('INSERT INTO messages(session,role,content) VALUES(?,?,?)')
+    .run(session, role, content.slice(0, 4000))
+}
+
 export interface DispatchResult {
   ok: boolean
   request_id: string
+  session?: string
   answer?: string
   needs_approval?: { id: number; tool: string; args: unknown }
   blocked?: string
@@ -77,8 +102,12 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
   const requestId = randomUUID()
   const session = opts.session || requestId
   const hops: DispatchResult['hops'] = []
+  const history = loadHistory(session)
+  ensureConversation(session, prompt.slice(0, 80))
+  saveMessage(session, 'user', prompt.slice(0, MAX_PROMPT))
   const messages: { role: string; content: string }[] = [
     { role: 'system', content: systemPrompt() },
+    ...history,
     { role: 'user', content: prompt.slice(0, MAX_PROMPT) },
   ]
   // worker-tier answer candidate: set when a large tool result was
@@ -136,7 +165,8 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?)')
         .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'final', llm.latencyMs, finalText.slice(0, 4000))
       hops.push({ hop, status: 'final', latency_ms: llm.latencyMs })
-      return { ok: true, request_id: requestId, answer: finalText, hops }
+      saveMessage(session, 'assistant', finalText)
+      return { ok: true, request_id: requestId, session, answer: finalText, hops }
     }
 
     const toolName = String(call.tool || '')
@@ -165,7 +195,9 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'pending_approval', llm.latencyMs)
       hops.push({ hop, tool: toolName, status: 'pending_approval' })
-      return { ok: true, request_id: requestId, needs_approval: { id: Number(ins.lastInsertRowid), tool: toolName, args: call.args || {} }, hops }
+      const note = `Queued approval #${ins.lastInsertRowid} for ${toolName} — awaiting operator decision.`
+      saveMessage(session, 'assistant', note)
+      return { ok: true, request_id: requestId, session, needs_approval: { id: Number(ins.lastInsertRowid), tool: toolName, args: call.args || {} }, hops }
     }
 
     // T2 → only with explicit confirm; still logged loudly
