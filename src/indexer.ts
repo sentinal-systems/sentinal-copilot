@@ -280,7 +280,7 @@ export interface EntityPath {
   id: string; name: string; path: string
   state?: string; lane?: string; maturity?: number; summary?: string; registry_file?: string
   cluster?: string | null; next_gate?: string; repos?: Record<string, string | null>
-  atlas_files?: number; atlas_bytes?: number; atlas_newest?: string
+  atlas_files?: number; atlas_bytes?: number; atlas_newest?: string; atlas_scan?: string
 }
 
 const OPS_REGISTRY = resolve(ROOT, '..', 'sentinal-ops', 'registry')
@@ -297,8 +297,10 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
   if (_entityCache && Date.now() - _entityCache.at < 60_000) return _entityCache.list
   const list: EntityPath[] = []
   const atlas = new Map<string, any>()
+  let atlasScan: string | undefined
   try {
     const a = parseJsonBom(await readFile(ATLAS_LATEST, 'utf8'))
+    atlasScan = a.generated_utc
     for (const r of a.rows || []) if (r?.id) atlas.set(r.id, r)
   } catch { /* atlas absent — registry-only mode */ }
   try {
@@ -316,7 +318,7 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
             state: e.state, lane: e.lane, maturity: e.maturity, summary: e.summary,
             cluster: e.cluster ?? null, next_gate: e.next_gate, repos: e.repos || null,
             registry_file: f,
-            atlas_files: at?.files, atlas_bytes: at?.bytes, atlas_newest: at?.newest_utc,
+            atlas_files: at?.files, atlas_bytes: at?.bytes, atlas_newest: at?.newest_utc, atlas_scan: atlasScan,
           })
         }
       } catch { /* skip malformed registry file */ }

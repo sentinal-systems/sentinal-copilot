@@ -17,6 +17,10 @@ const REGISTRY = resolve(OPS, 'registry')
 const ENABLED = (config as any).auto_propose !== false
 const MAX_PER_FILE = 15
 const MAX_FILES_PER_RUN = 3
+// operator-curated: dir/repo names that should never be proposed
+// (rejected non-projects, noise folders, deliberate exclusions)
+const IGNORES = new Set((((config as any).proposal_ignores) || []).map((s: any) => String(s).toLowerCase()))
+const isIgnored = (name: string) => IGNORES.has(String(name).toLowerCase()) || IGNORES.has(slug(name))
 
 const slug = (s: string) =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'repo'
@@ -107,7 +111,7 @@ export async function emitGapProposals(gaps: any[]): Promise<{ files: number; en
   const taken = new Set(claimed)
   const fresh = gaps.filter((g: any) => {
     const name = String(g.name || g.full_name?.split('/').pop() || '')
-    return name && !claimed.has(name.toLowerCase()) && g.entity_id == null
+    return name && !isIgnored(name) && !claimed.has(name.toLowerCase()) && g.entity_id == null
   })
   if (!fresh.length) return { files: 0, entities: 0 }
 
@@ -157,7 +161,7 @@ export async function emitLocalGapProposals(): Promise<{ files: number; entities
     let dirs: any[] = []
     try { dirs = await readdir(root.path, { withFileTypes: true }) } catch { continue }
     for (const d of dirs) {
-      if (!d.isDirectory() || d.name.startsWith('.') || skip.has(d.name.toLowerCase())) continue
+      if (!d.isDirectory() || d.name.startsWith('.') || skip.has(d.name.toLowerCase()) || isIgnored(d.name)) continue
       const full = resolve(root.path, d.name)
       const lc = full.replace(/\//g, '\\').toLowerCase()
       if (isClaimed(lc) || claimed.has(slug(d.name))) continue

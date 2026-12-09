@@ -28,6 +28,12 @@
       "sentinal-systems"
     ]
   },
+  "auto_propose": true,
+  "proposal_ignores": [
+    "apps",
+    "vps-backup-2026-11-05",
+    "i-amtheone-bfg-report"
+  ],
   "hygiene": {
     "enabled": true,
     "dst_root": "D:\\Home Projects\\_archive",

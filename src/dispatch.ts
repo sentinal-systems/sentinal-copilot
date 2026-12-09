@@ -115,6 +115,8 @@ async function estateContext(prompt: string): Promise<string> {
     if (!hits.length) return ''
     return '[estate context — registry cards for entities mentioned]\n' + hits.map((e) =>
       `- ${e.id} (${e.state || '?'}/${e.lane || '?'}, maturity ${e.maturity || 0}): ${(e.summary || 'no summary').slice(0, 200)}` +
+      (e.atlas_scan ? ` | atlas scan ${String(e.atlas_scan).slice(0, 10)}` : ' | never atlas-scanned') +
+      (e.atlas_newest ? `, newest file ${String(e.atlas_newest).slice(0, 10)}` : '') +
       (e.next_gate ? ` | next gate: ${String(e.next_gate).slice(0, 100)}` : '') +
       (e.repos && Object.values(e.repos).filter(Boolean).length ? ` | repos: ${Object.values(e.repos).filter(Boolean).join(', ')}` : '')
     ).join('\n')
