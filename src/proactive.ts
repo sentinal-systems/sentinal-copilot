@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { db, config } from './db.ts'
 import { opsDigest, estateDrift, githubRepos } from './handlers.ts'
-import { emitGapProposals } from './proposals.ts'
+import { emitGapProposals, emitLocalGapProposals } from './proposals.ts'
 
 const INTERVAL_MIN = Number((config as any).proactive_interval_min ?? 60)
 let _timer: ReturnType<typeof setInterval> | null = null
@@ -139,6 +139,14 @@ async function stageHygieneMoves(): Promise<number> {
 export async function proactiveRun(): Promise<{ recorded: number; findings: number; staged?: number }> {
   const findings = await collect()
   const staged = await stageHygieneMoves().catch(() => 0)
+  // unregistered local project dirs -> add-entity proposals (auto-propagation)
+  const localEmitted = await emitLocalGapProposals().catch(() => ({ files: 0, entities: 0 }))
+  if (localEmitted.files) findings.push({
+    kind: 'proposal-emit',
+    signature: 'emit:local-gaps',
+    summary: `emitted ${localEmitted.entities} local-dir add-entity proposals across ${localEmitted.files} inbox file(s)`,
+    detail: localEmitted,
+  })
   const now = Date.now()
   const seenSigs = new Set<string>()
   const ins = db.prepare(`INSERT INTO proactive_findings(kind,signature,summary,detail_json,first_seen,last_seen,seen_count,resolved)

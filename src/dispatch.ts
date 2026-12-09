@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { config, db } from './db.ts'
 import { routerChat, workerChat } from './ollama.ts'
 import { toolManifestForPrompt, getTool, gateCheck, executeTool, tools } from './tools.ts'
+import { loadEntityPaths } from './indexer.ts'
 
 const MAX_HOPS: number = config.limits.max_hops
 const MAX_PROMPT: number = config.limits.max_prompt_chars
@@ -97,6 +98,29 @@ export function sessionNote(session: string, content: string) {
   saveMessage(session, 'assistant', `[system] ${content}`.slice(0, 4000))
 }
 
+// Entity-aware context: prompts that mention a registered entity get its
+// registry card injected, so answers reason over estate metadata rather
+// than generic knowledge. Capped at 3 entities to bound prompt mass.
+async function estateContext(prompt: string): Promise<string> {
+  try {
+    const ents = await loadEntityPaths()
+    const p = prompt.toLowerCase()
+    const hits = ents.filter((e) => {
+      const id = String(e.id || '').toLowerCase()
+      const name = String(e.name || '').toLowerCase()
+      const idRe = id.length > 2 ? new RegExp(`(^|[^a-z0-9])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`) : null
+      const nameRe = name.length > 3 ? new RegExp(`(^|[^a-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`) : null
+      return (idRe && idRe.test(p)) || (nameRe && nameRe.test(p))
+    }).slice(0, 3)
+    if (!hits.length) return ''
+    return '[estate context — registry cards for entities mentioned]\n' + hits.map((e) =>
+      `- ${e.id} (${e.state || '?'}/${e.lane || '?'}, maturity ${e.maturity || 0}): ${(e.summary || 'no summary').slice(0, 200)}` +
+      (e.next_gate ? ` | next gate: ${String(e.next_gate).slice(0, 100)}` : '') +
+      (e.repos && Object.values(e.repos).filter(Boolean).length ? ` | repos: ${Object.values(e.repos).filter(Boolean).join(', ')}` : '')
+    ).join('\n')
+  } catch { return '' }
+}
+
 export interface DispatchResult {
   ok: boolean
   request_id: string
@@ -113,10 +137,12 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
   const session = opts.session || requestId
   const hops: DispatchResult['hops'] = []
   const history = loadHistory(session)
+  const ctx = await estateContext(prompt)
   ensureConversation(session, prompt.slice(0, 80))
   saveMessage(session, 'user', prompt.slice(0, MAX_PROMPT))
   const messages: { role: string; content: string }[] = [
     { role: 'system', content: systemPrompt() },
+    ...(ctx ? [{ role: 'user', content: ctx }] : []),
     ...history,
     { role: 'user', content: prompt.slice(0, MAX_PROMPT) },
   ]

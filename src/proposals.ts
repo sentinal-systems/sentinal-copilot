@@ -4,10 +4,10 @@
 // stays the only path into the registry. This is the Patch Bay
 // pattern applied automatically — copilot proposes, human disposes.
 
-import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readdir, readFile, writeFile, mkdir, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { config } from './db.ts'
+import { config, db, estateRoots } from './db.ts'
 
 const here = resolve(fileURLToPath(import.meta.url), '..', '..')
 const OPS = resolve(here, '..', 'sentinal-ops')
@@ -133,6 +133,73 @@ export async function emitGapProposals(gaps: any[]): Promise<{ files: number; en
     await writeFile(resolve(INBOX, fname), JSON.stringify(proposal, null, 2) + '\n', 'utf8')
     files++
     entities += actions.length
+  }
+  return { files, entities }
+}
+
+// Local project dirs in the estate roots that no entity claims —
+// this is the auto-propagation path for NEW projects: a folder appears,
+// next proactive run proposes it as a spike entity, operator merges,
+// and atlas/index/embedder pick it up with no further wiring.
+export async function emitLocalGapProposals(): Promise<{ files: number; entities: number }> {
+  if (!ENABLED) return { files: 0, entities: 0 }
+  const { loadEntityPaths } = await import('./indexer.ts')
+  const ents = await loadEntityPaths().catch(() => [])
+  const entPaths = ents.map((e: any) => String(e.path || '').replace(/\//g, '\\').replace(/[\\/]+$/, '').toLowerCase()).filter(Boolean)
+  const claimed = await claimedEntities()
+
+  const isClaimed = (dirLc: string) =>
+    entPaths.some((p) => dirLc === p || dirLc.startsWith(p + '\\') || p.startsWith(dirLc + '\\'))
+
+  const candidates: { id: string; path: string; files: number }[] = []
+  const skip = new Set(['node_modules', '.git', '$recycle.bin', 'system volume information', '_archive'])
+  for (const root of estateRoots.roots || []) {
+    let dirs: any[] = []
+    try { dirs = await readdir(root.path, { withFileTypes: true }) } catch { continue }
+    for (const d of dirs) {
+      if (!d.isDirectory() || d.name.startsWith('.') || skip.has(d.name.toLowerCase())) continue
+      const full = resolve(root.path, d.name)
+      const lc = full.replace(/\//g, '\\').toLowerCase()
+      if (isClaimed(lc) || claimed.has(slug(d.name))) continue
+      const n = (db.prepare(`SELECT COUNT(*) n FROM estate_files WHERE path LIKE ?`).get(full + '\\%') as any)?.n ?? 0
+      if (n === 0) continue // empty husks aren't projects
+      candidates.push({ id: slug(d.name), path: full, files: n })
+      if (candidates.length >= MAX_PER_FILE * MAX_FILES_PER_RUN) break
+    }
+    if (candidates.length >= MAX_PER_FILE * MAX_FILES_PER_RUN) break
+  }
+  if (!candidates.length) return { files: 0, entities: 0 }
+
+  const today = new Date().toISOString().slice(0, 10)
+  let files = 0, entities = 0
+  for (let chunk = 0; chunk < candidates.length && files < MAX_FILES_PER_RUN; chunk += MAX_PER_FILE) {
+    const slice = candidates.slice(chunk, chunk + MAX_PER_FILE)
+    const actions = slice.map((c) => ({
+      type: 'add-entity',
+      entity: {
+        id: c.id, name: c.id, lane: 'r-d', cluster: null, state: 'spike', maturity: 1,
+        summary: `Unregistered local project directory (${c.path}) — ${c.files.toLocaleString()} indexed files, no registry entity. Discovered by sentinal-copilot estate scan; contents unverified.`,
+        local_path: c.path,
+        repos: { dev: null, public: null, sdk: null },
+        contracts_out: [], contracts_in: [], claims: {}, version: null, releases: [],
+        priority: 3, artifacts: [],
+        next_gate: 'Operator triage: adopt as entity, merge into existing, or ignore (proposal can be left unmerged).',
+        doctrine_notes: [], parent: null,
+      },
+    }))
+    const proposal = {
+      proposer: 'agent:sentinal-copilot',
+      date: today,
+      rationale: `${actions.length} local directories in estate roots have indexed files but no registry entity. Registered as spike entities for operator triage; nothing self-merges.`,
+      actions,
+    }
+    await mkdir(INBOX, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    await writeFile(resolve(INBOX, `${today}-copilot-local-gaps-${stamp}-${files}.json`), JSON.stringify(proposal, null, 2) + '\n', 'utf8')
+    files++
+    entities += actions.length
+    // mark claimed so subsequent runs don't re-propose the same dirs
+    for (const c of slice) claimed.add(c.id)
   }
   return { files, entities }
 }
