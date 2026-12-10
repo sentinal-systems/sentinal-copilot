@@ -99,3 +99,13 @@ test('journal recall: superseded entries excluded, refs are searchable', async (
     await ingestJournal(dir) // empty dir -> FTS rebuild drops orphaned test rows
   }
 })
+
+test('task mode: tool allowlist scopes manifest to goal keywords', async () => {
+  const { taskToolAllowlist } = await import('../src/dispatch.ts')
+  const files = taskToolAllowlist('clean up old files in my downloads folder')
+  assert.ok(files?.includes('estate.find') && files?.includes('fs.read_snippet'), 'file goal gets file tools')
+  assert.ok(!files?.includes('github.repos'), 'file goal excludes github tools')
+  const mem = taskToolAllowlist('what did we decide about the journal contract last week')
+  assert.ok(mem?.includes('memory.recall'), 'memory goal gets recall')
+  assert.equal(taskToolAllowlist('xyzzy plugh frobnicate'), null, 'unmatched goal keeps full manifest')
+})

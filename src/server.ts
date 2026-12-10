@@ -331,7 +331,7 @@ const server = createServer(async (req: any, res: any) => {
     if (req.method === 'POST' && p === '/dispatch') {
       const b = await body(req)
       if (!b.prompt || typeof b.prompt !== 'string') return json(res, 400, { error: 'prompt required' })
-      const out = await dispatch(b.prompt, { session: b.session, confirm: b.confirm === true })
+      const out = await dispatch(b.prompt, { session: b.session, confirm: b.confirm === true, task: b.task === true })
       return json(res, out.ok || out.needs_approval ? 200 : 500, out)
     }
 

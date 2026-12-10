@@ -43,7 +43,14 @@ npm test
 | GET | `/ops/proactive` | findings feed |
 | POST | `/ops/proactive/run` | force a proactive check |
 | POST | `/tool/:name` | direct tool exec, no LLM |
-| POST | `/dispatch` | `{prompt, session?, confirm?}` → router loop (max 3 hops) |
+| POST | `/dispatch` | `{prompt, session?, confirm?, task?}` → router loop (max 3 hops) |
+
+**Task mode** — prefix a prompt with `/task ` (or pass `task:true`): the
+7B worker becomes the router, hop budget rises to `task_hops` (8), the
+tool manifest is keyword-filtered to the goal, and a loop guard blocks
+repeated identical calls. Same T1/T2 approval gates per hop — planning
+adds reach, not privilege. Example: `/task find old logs under
+CascadeProjects and summarize sizes by folder`.
 | POST | `/stt` | Whisper transcription (16kHz mono WAV) |
 | POST | `/approvals/:id/resolve` | `{decision: approve\|reject}` for T1 queue |
 | POST | `/config/airgap` | `{enabled}` — blocks network tools + tier≠T0 |
@@ -55,7 +62,8 @@ npm test
 `estate.coverage` T0 · `estate.drift` T0 · `estate.find` T0 ·
 `estate.move_file` T1 (approval queue) · `estate.semantic` T0 ·
 `fs.read_snippet` T0 · `github.repos` T0 · `memory.recall` T0 ·
-`ops.digest` T0 · `ops.entities` T0 · `ops.status` T0
+`ops.digest` T0 · `ops.entities` T0 · `ops.status` T0 ·
+`copilot.usage` T0 · `ops/usage` stats endpoint
 
 Adding a tool = drop a manifest JSON + one handler in `src/handlers.ts`.
 

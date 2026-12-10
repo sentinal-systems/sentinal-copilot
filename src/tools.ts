@@ -61,8 +61,9 @@ export function getTool(name: string) {
   return tools.get(name)
 }
 
-export function toolManifestForPrompt() {
-  return [...tools.values()].map((t) => ({
+export function toolManifestForPrompt(only?: string[]) {
+  const set = only ? new Set(only) : null
+  return [...tools.values()].filter((t) => !set || set.has(t.name)).map((t) => ({
     name: t.name,
     description: t.description,
     safety_tier: t.safety_tier,

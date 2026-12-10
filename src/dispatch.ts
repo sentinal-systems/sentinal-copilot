@@ -9,6 +9,7 @@ import { loadEntityPaths } from './indexer.ts'
 import { journalContext } from './journal.ts'
 
 const MAX_HOPS: number = config.limits.max_hops
+const TASK_HOPS: number = (config.limits as any).task_hops || 8
 const MAX_PROMPT: number = config.limits.max_prompt_chars
 const MAX_RESULT: number = config.limits.max_result_chars || 8000
 const HISTORY_MSGS = 8 // ~4 turns of session memory fed back to the router
@@ -34,7 +35,52 @@ const ROUTING_SCHEMA = {
   ],
 }
 
-function systemPrompt(): string {
+// --- task mode ---
+// "/task <goal>" or opts.task → worker-tier router, bigger hop budget,
+// loop guard, older tool-result compaction, and a keyword-filtered tool
+// manifest. Small models pick the next step far better than they write
+// plans; the manifest filter shrinks the choice set to what the goal
+// actually needs. Safety gates are identical — T1/T2 still queue.
+const TASK_GROUPS: [RegExp, string[]][] = [
+  [/\b(file|files|folder|directory|path|paths|snippet|read|move|moved|rename|find|search|content|disk|cleanup|hygiene|tmp|temp|archive|download|organize|sort)\b/i,
+    ['estate.find', 'fs.read_snippet', 'estate.semantic', 'memory.recall', 'estate.move_file', 'archive.search']],
+  [/\b(git|repo|repos|github|commit|commits|clone|cloned|remote|dirty|branch|push|pull)\b/i,
+    ['github.repos', 'ops.status', 'ops.entities']],
+  [/\b(entity|entities|registry|proposal|proposals|proposed|state|maturity|lane|atlas|index|drift|coverage|missing|ops|digest|status|health|vram|gpu|model|models|usage|dispatch|session|chat|conversation|message|messages)\b/i,
+    ['copilot.status', 'copilot.usage', 'ops.status', 'ops.entities', 'ops.digest', 'estate.coverage', 'estate.drift', 'atlas.stats', 'memory.recall']],
+  [/\b(decide|decision|decisions|journal|handoff|handoffs|remember|recall|past|history|approved|approval|approvals|what did|who decided|yesterday|last week|earlier)\b/i,
+    ['memory.recall']],
+]
+
+// Union of tool groups whose keywords appear in the goal; null = no
+// group matched → caller keeps the full manifest.
+export function taskToolAllowlist(prompt: string): string[] | null {
+  const out = new Set<string>()
+  for (const [re, tools] of TASK_GROUPS) if (re.test(prompt)) for (const t of tools) out.add(t)
+  return out.size ? [...out] : null
+}
+
+// Deterministic key for loop detection — object key order must not matter.
+function stableKey(v: unknown): string {
+  return JSON.stringify(v, (_k, x) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x as object).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : x)
+}
+
+// Keep the two most recent tool results full; earlier ones collapse to a
+// stub so an 8-hop task doesn't drown the router in stale JSON.
+function compactToolContext(messages: { role: string; content: string }[]) {
+  const idx = messages
+    .map((m, i) => (m.role === 'user' && (m.content.startsWith('Tool result:') || m.content.startsWith('Tool error:')) ? i : -1))
+    .filter((i) => i >= 0)
+  for (const i of idx.slice(0, -2)) {
+    const m = messages[i]
+    if (m.content.length > 800) m.content = m.content.slice(0, 800) + '…[earlier result truncated]'
+  }
+}
+
+function systemPrompt(toolNames?: string[] | null, taskMode = false): string {
   return [
     'You are Sentinal Copilot, operator assistant for the Sentinal estate — the software org behind sentinal-systems.uk.',
     'The operator\'s work IS the estate: entities, repos, ops state, files. Assume estate/org context for ambiguous questions;',
@@ -66,8 +112,15 @@ function systemPrompt(): string {
     'Q: how much VRAM is free? -> {"tool":"copilot.status","args":{}}',
     'Q: which entities are proposed? -> {"tool":"ops.entities","args":{"file":"proposed"}}',
     'Q: does the index cover the estate? -> {"tool":"estate.coverage","args":{}}',
+    ...(taskMode ? [
+      `TASK MODE: you have up to ${TASK_HOPS} tool calls to complete the goal.`,
+      'Work step by step: call the most useful tool, read its result, then decide the next step.',
+      'Copy exact values (paths, ids) from tool results into later args.',
+      'When the goal is met or you are blocked, reply {"final": "<report: what you did, what you found, what failed>"}.',
+      'Do not repeat a tool call with identical args — use the result you already have.',
+    ] : []),
     'Available tools:',
-    JSON.stringify(toolManifestForPrompt()),
+    JSON.stringify(toolManifestForPrompt(toolNames || undefined)),
   ].join('\n')
 }
 
@@ -145,9 +198,21 @@ export interface DispatchResult {
   error?: string
 }
 
-export async function dispatch(prompt: string, opts: { session?: string; confirm?: boolean } = {}): Promise<DispatchResult> {
+export async function dispatch(prompt: string, opts: { session?: string; confirm?: boolean; task?: boolean } = {}): Promise<DispatchResult> {
+  // "/task <goal>" prefix or opts.task → task mode (worker router, more hops)
+  let task = opts.task === true
+  const tm = /^\/task\s+([\s\S]+)$/i.exec(prompt)
+  if (tm) { task = true; prompt = tm[1].trim() }
   const requestId = randomUUID()
   const session = opts.session || requestId
+  const maxHops = task ? TASK_HOPS : MAX_HOPS
+  const auditModel = task ? String(config.models.worker) : String(config.models.router)
+  // worker-tier router for task mode: 7B sequences steps far better than 3B
+  const routeChat = task
+    ? (msgs: { role: string; content: string }[], fmt?: unknown) => workerChat(msgs, { format: fmt })
+    : (msgs: { role: string; content: string }[], fmt?: unknown) => routerChat(msgs, fmt)
+  const allowlist = task ? taskToolAllowlist(prompt) : null
+  const seenCalls = new Set<string>()
   const hops: DispatchResult['hops'] = []
   const history = loadHistory(session)
   // estate cards are prompt-scoped; the shared work journal tail is always
@@ -156,7 +221,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
   ensureConversation(session, prompt.slice(0, 80))
   saveMessage(session, 'user', prompt.slice(0, MAX_PROMPT))
   const messages: { role: string; content: string }[] = [
-    { role: 'system', content: systemPrompt() },
+    { role: 'system', content: systemPrompt(allowlist, task) },
     ...(ctx ? [{ role: 'user', content: ctx }] : []),
     ...history,
     { role: 'user', content: prompt.slice(0, MAX_PROMPT) },
@@ -167,17 +232,18 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
   let workerAnswer: string | null = null
   let toolsExecuted = 0
 
-  for (let hop = 1; hop <= MAX_HOPS; hop++) {
+  for (let hop = 1; hop <= maxHops; hop++) {
+    if (task) compactToolContext(messages)
     let llm
     try {
-      llm = await routerChat(messages, ROUTING_SCHEMA)
+      llm = await routeChat(messages, ROUTING_SCHEMA)
     } catch (e) {
       // router model unreachable/error → one worker-tier retry before failing
       try {
         llm = await workerChat(messages, { format: ROUTING_SCHEMA })
       } catch (e2) {
         db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,status,latency_ms) VALUES(?,?,?,?,?,?)')
-          .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, 'llm_error', null)
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, 'llm_error', null)
         return { ok: false, request_id: requestId, error: `router error: ${e}; worker retry: ${e2}`, hops }
       }
     }
@@ -193,7 +259,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
         llm = retry
       } catch {
         db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms) VALUES(?,?,?,?,?,?,?)')
-          .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'bad_json', llm.latencyMs)
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), 'bad_json', llm.latencyMs)
         return { ok: false, request_id: requestId, error: 'router returned non-JSON', hops }
       }
     }
@@ -225,13 +291,13 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       const isNarration = /^(i will|i'll|let me|i am going|to (get|answer|check|use|find)|sure[,!]|okay[,!]|first,? i)/i.test(finalText)
       if (finalText.length < 4 || isToolName || isNarration) {
         db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms) VALUES(?,?,?,?,?,?,?)')
-          .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'degenerate_final', llm.latencyMs)
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), 'degenerate_final', llm.latencyMs)
         messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: 'That final was unusable. Reply {"final": "<a real 1-3 sentence answer summarizing the tool results>"}.' })
         hops.push({ hop, status: 'degenerate_final' })
         continue
       }
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), 'final', llm.latencyMs, finalText.slice(0, 4000))
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), 'final', llm.latencyMs, finalText.slice(0, 4000))
       hops.push({ hop, status: 'final', latency_ms: llm.latencyMs })
       saveMessage(session, 'assistant', finalText)
       return { ok: true, request_id: requestId, session, answer: finalText, hops }
@@ -243,7 +309,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
 
     if (!tool) {
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, null, 'unknown_tool', llm.latencyMs)
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, null, 'unknown_tool', llm.latencyMs)
       messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Unknown tool "${toolName}". Choose from the manifest or reply {"final": ...}.` })
       hops.push({ hop, tool: toolName, status: 'unknown_tool' })
       continue
@@ -252,8 +318,22 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
     const gate = gateCheck(tool)
     if (gate) {
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'blocked', llm.latencyMs)
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, tier, 'blocked', llm.latencyMs)
       return { ok: false, request_id: requestId, blocked: gate, hops }
+    }
+
+    // task-mode loop guard: identical tool+args twice means the model is
+    // spinning — tell it to use the result it already has
+    if (task) {
+      const callKey = `${toolName}|${stableKey(call.args || {})}`
+      if (seenCalls.has(callKey)) {
+        db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
+          .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, tier, 'loop_guard', llm.latencyMs)
+        messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Duplicate call blocked: you already ran ${toolName} with these exact args — reuse that result or finish with {"final": ...}.` })
+        hops.push({ hop, tool: toolName, status: 'loop_guard' })
+        continue
+      }
+      seenCalls.add(callKey)
     }
 
     // T1 → queue for approval (never auto-executes)
@@ -261,7 +341,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       const ins = db.prepare('INSERT INTO pending_approvals(request_id,tool_name,args_json) VALUES(?,?,?)')
         .run(requestId, toolName, JSON.stringify(call.args || {}))
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'pending_approval', llm.latencyMs)
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, tier, 'pending_approval', llm.latencyMs)
       hops.push({ hop, tool: toolName, status: 'pending_approval' })
       const note = `Queued approval #${ins.lastInsertRowid} for ${toolName} — awaiting operator decision.`
       saveMessage(session, 'assistant', note)
@@ -271,7 +351,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
     // T2 → only with explicit confirm; still logged loudly
     if (tool.safety_tier === 'T2' && !opts.confirm) {
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'blocked_t2', llm.latencyMs)
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, tier, 'blocked_t2', llm.latencyMs)
       return { ok: false, request_id: requestId, blocked: `T2 tool ${toolName} requires confirm:true`, hops }
     }
 
@@ -281,7 +361,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
       const rlat = Date.now() - t0
       const resultJson = JSON.stringify(result).slice(0, MAX_RESULT)
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'executed', rlat, resultJson)
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, tier, 'executed', rlat, resultJson)
       hops.push({ hop, tool: toolName, status: 'executed', latency_ms: rlat })
       // large results: worker-tier digests them so the 3B router never has
       // to read raw JSON dumps (it produced thin/truncated finals on
@@ -300,13 +380,13 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
     } catch (e) {
       const rlat = Date.now() - t0
       db.prepare('INSERT INTO audit_log(request_id,session,prompt,model,raw_llm_json,tool_name,safety_tier,status,latency_ms,result_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
-        .run(requestId, session, prompt.slice(0, MAX_PROMPT), config.models.router, llm.text.slice(0, 2000), toolName, tier, 'error', rlat, String(e).slice(0, 2000))
+        .run(requestId, session, prompt.slice(0, MAX_PROMPT), auditModel, llm.text.slice(0, 2000), toolName, tier, 'error', rlat, String(e).slice(0, 2000))
       hops.push({ hop, tool: toolName, status: 'error' })
       messages.push({ role: 'assistant', content: llm.text }, { role: 'user', content: `Tool error: ${String(e).slice(0, 500)}` })
     }
   }
 
-  return { ok: false, request_id: requestId, error: `exceeded ${MAX_HOPS} hops`, hops }
+  return { ok: false, request_id: requestId, error: `exceeded ${maxHops} hops`, hops }
 }
 
 // Optional worker-tier synthesis over collected tool outputs.
