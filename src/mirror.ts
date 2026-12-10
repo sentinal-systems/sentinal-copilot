@@ -124,6 +124,16 @@ export async function publishMirror(): Promise<MirrorResult> {
   if (!existsSync(resolve(OPS_DIR, '.git'))) return { ...out, error: 'no sentinal-ops checkout' }
 
   const ex = exportFindings()
+
+  // usage snapshot → mirror/usage.json. Volatile today/7d counters are
+  // dropped so the file only changes on real activity — git's own diff
+  // then decides whether this tick produces a commit at all.
+  const usage = await import('./handlers.ts').then((h) => h.usageStats()).catch(() => null)
+  if (usage) {
+    const { audit_rows_today, audit_rows_7d, ...stable } = usage as any
+    writeFileSync(resolve(MIRROR_DIR, 'usage.json'),
+      JSON.stringify({ generated_at: new Date().toISOString(), ...stable }, null, 2) + '\n')
+  }
   out.exported = ex.changed
 
   // stage only mirror + journal — proposals inbox and other dirty state
