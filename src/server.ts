@@ -261,7 +261,7 @@ const server = createServer(async (req: any, res: any) => {
 
     if (req.method === 'GET' && p === '/ops/journal') {
       const { journalRecent, ingestJournal } = await import('./journal.ts')
-      ingestJournal()
+      await ingestJournal()
       return json(res, 200, { entries: journalRecent(Math.min(Number(url.searchParams.get('limit') || 30), 200)) })
     }
 

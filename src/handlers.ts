@@ -131,6 +131,14 @@ export async function estateFind(args: { q: string; root_alias?: string; ext?: s
   return { query: q, count: rows.length, results: rows }
 }
 
+// --- builtin:journalRecall (T0) — RRF recall over the shared work journal ---
+export async function journalRecall(args: { q: string; limit?: number }) {
+  const q = String(args.q || '').trim()
+  if (!q) throw new Error('q required')
+  const { recallJournal } = await import('./journal.ts')
+  return recallJournal(q, args.limit || 8)
+}
+
 // --- builtin:estateSemantic (T0) — embedding similarity over file snippets ---
 export async function estateSemantic(args: { q: string; limit?: number }) {
   const q = String(args.q || '').trim()

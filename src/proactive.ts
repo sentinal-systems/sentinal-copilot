@@ -143,7 +143,7 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
   await maybeReindex().catch((e) => { _lastError = `reindex: ${String(e).slice(0, 200)}` })
   // ingest shared work journal (sentinal-ops/journal/) — idempotent
   const { ingestJournal, journalAppend } = await import('./journal.ts')
-  ingestJournal()
+  await ingestJournal().catch(() => {})
   const findings = await collect()
   const staged = await stageHygieneMoves().catch(() => 0)
   // unregistered local project dirs -> add-entity proposals (auto-propagation)

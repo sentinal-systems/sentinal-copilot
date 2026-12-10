@@ -36,6 +36,7 @@ const HANDLER_MAP: Record<string, (args: any) => Promise<any>> = {
   'builtin:estateCoverage': handlers.estateCoverage,
   'builtin:estateDrift': handlers.estateDrift,
   'builtin:estateSemantic': handlers.estateSemantic,
+  'builtin:journalRecall': handlers.journalRecall,
 }
 
 const ajv = new Ajv({ allErrors: true, useDefaults: true })

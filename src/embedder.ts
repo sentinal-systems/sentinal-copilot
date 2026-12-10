@@ -17,7 +17,7 @@ let _errors = 0
 let _lastError: string | null = null
 let _startedAt = 0
 
-async function embedBatch(texts: string[]): Promise<number[][]> {
+export async function embedBatch(texts: string[]): Promise<number[][]> {
   const res = await fetch(`${BASE}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -180,7 +180,7 @@ export async function startEmbedder() {
 interface VecCache { paths: string[]; vecs: Float32Array; norms: number[]; dim: number }
 let _cache: VecCache | null = null
 
-async function embedQuery(q: string): Promise<Float32Array> {
+export async function embedQuery(q: string): Promise<Float32Array> {
   const embs = await embedBatch([q])
   if (!embs.length) throw new Error('embed returned no vector')
   return new Float32Array(embs[0])

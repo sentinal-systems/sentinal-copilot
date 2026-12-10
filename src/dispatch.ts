@@ -59,6 +59,7 @@ function systemPrompt(): string {
     '- find files by name/content -> estate.find (use 1-3 keywords, not sentences)',
     '- github repos, remote-only, clones -> github.repos (omit q unless user names a specific repo)',
     '- read file contents -> fs.read_snippet with an exact absolute path',
+    '- past decisions/handoffs/events ("what did we decide", "who approved") -> memory.recall',
     'Shared work journal (sentinal-ops/journal): recent entries from harry/devin/you appear in context.',
     'It is the record of decisions and handoffs — cite it when relevant; never claim journal entries you cannot see.',
     'Routing examples:',

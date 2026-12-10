@@ -1,0 +1,17 @@
+{
+  "name": "memory.recall",
+  "description": "Recall past work-journal entries (decisions, handoffs, events by harry/devin/copilot) by meaning AND keywords via reciprocal-rank fusion. Use for 'what did we decide about X', 'what happened with Y last week', 'who approved Z' — questions about work HISTORY, not current estate state. The dispatch context only shows the ~12 most recent entries; this reaches the whole record.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "q": { "type": "string", "description": "Natural-language recall query about past decisions, handoffs, or events" },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 8 }
+    },
+    "required": ["q"],
+    "additionalProperties": false
+  },
+  "handler": "builtin:journalRecall"
+}

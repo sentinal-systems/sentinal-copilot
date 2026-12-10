@@ -109,6 +109,16 @@ CREATE TABLE IF NOT EXISTS journal_entries(
   ingested_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_journal_ts ON journal_entries(ts);
+CREATE TABLE IF NOT EXISTS journal_embeddings(
+  entry_id TEXT PRIMARY KEY,
+  vec BLOB NOT NULL,
+  model TEXT NOT NULL,
+  src TEXT,
+  embedded_at INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS journal_fts USING fts5(
+  summary, entry_id UNINDEXED, tokenize = 'unicode61'
+);
 `)
 
 // v3: q8 scalar quantization — vec holds dim int8 values, scale holds the
@@ -116,6 +126,12 @@ CREATE INDEX IF NOT EXISTS idx_journal_ts ON journal_entries(ts);
 const embCols = (db.prepare('PRAGMA table_info(estate_embeddings)').all() as any[]).map((c) => c.name)
 if (!embCols.includes('scale')) {
   db.exec('ALTER TABLE estate_embeddings ADD COLUMN scale REAL')
+}
+// journal_embeddings.src tracks the exact text a vec was built from —
+// format changes (e.g. refs included) trigger re-embed, not stale recall
+const jembCols = (db.prepare('PRAGMA table_info(journal_embeddings)').all() as any[]).map((c) => c.name)
+if (!jembCols.includes('src')) {
+  db.exec('ALTER TABLE journal_embeddings ADD COLUMN src TEXT')
 }
 
 export { db }
