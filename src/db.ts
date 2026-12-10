@@ -97,6 +97,18 @@ CREATE TABLE IF NOT EXISTS messages(
   ts TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session);
+CREATE TABLE IF NOT EXISTS journal_entries(
+  id TEXT PRIMARY KEY,
+  ts TEXT NOT NULL,
+  author TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  refs_json TEXT,
+  supersedes TEXT,
+  file TEXT,
+  ingested_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_journal_ts ON journal_entries(ts);
 `)
 
 // v3: q8 scalar quantization — vec holds dim int8 values, scale holds the

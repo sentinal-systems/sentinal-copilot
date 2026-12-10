@@ -6,6 +6,7 @@ import { config, db } from './db.ts'
 import { routerChat, workerChat } from './ollama.ts'
 import { toolManifestForPrompt, getTool, gateCheck, executeTool, tools } from './tools.ts'
 import { loadEntityPaths } from './indexer.ts'
+import { journalContext } from './journal.ts'
 
 const MAX_HOPS: number = config.limits.max_hops
 const MAX_PROMPT: number = config.limits.max_prompt_chars
@@ -58,6 +59,8 @@ function systemPrompt(): string {
     '- find files by name/content -> estate.find (use 1-3 keywords, not sentences)',
     '- github repos, remote-only, clones -> github.repos (omit q unless user names a specific repo)',
     '- read file contents -> fs.read_snippet with an exact absolute path',
+    'Shared work journal (sentinal-ops/journal): recent entries from harry/devin/you appear in context.',
+    'It is the record of decisions and handoffs — cite it when relevant; never claim journal entries you cannot see.',
     'Routing examples:',
     'Q: how much VRAM is free? -> {"tool":"copilot.status","args":{}}',
     'Q: which entities are proposed? -> {"tool":"ops.entities","args":{"file":"proposed"}}',
@@ -146,7 +149,9 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
   const session = opts.session || requestId
   const hops: DispatchResult['hops'] = []
   const history = loadHistory(session)
-  const ctx = await estateContext(prompt)
+  // estate cards are prompt-scoped; the shared work journal tail is always
+  // relevant — it's the cross-author cognition layer (harry/devin/copilot)
+  const ctx = [await estateContext(prompt), journalContext()].filter(Boolean).join('\n\n')
   ensureConversation(session, prompt.slice(0, 80))
   saveMessage(session, 'user', prompt.slice(0, MAX_PROMPT))
   const messages: { role: string; content: string }[] = [

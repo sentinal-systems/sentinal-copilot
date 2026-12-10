@@ -141,6 +141,9 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
   // index isn't older than the atlas scan that produced them
   const { maybeReindex } = await import('./indexer.ts')
   await maybeReindex().catch((e) => { _lastError = `reindex: ${String(e).slice(0, 200)}` })
+  // ingest shared work journal (sentinal-ops/journal/) — idempotent
+  const { ingestJournal, journalAppend } = await import('./journal.ts')
+  ingestJournal()
   const findings = await collect()
   const staged = await stageHygieneMoves().catch(() => 0)
   // unregistered local project dirs -> add-entity proposals (auto-propagation)
@@ -187,6 +190,15 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
     if (newFindings.length) parts.push(`${newFindings.length} new finding(s): ` + newFindings.map((f) => f.summary).join(' · '))
     if (staged) parts.push(`staged ${staged} hygiene move approval(s) — awaiting your decision in the HUD`)
     sessionNote('proactive', `Proactive check: ${parts.join('. ')}.`)
+    // curated journal write: first-seen finding classes are transitions
+    // worth the shared record; routine re-observations are not
+    if (newFindings.length) {
+      journalAppend('copilot', 'event',
+        `${newFindings.length} new finding(s) first seen: ` +
+        newFindings.slice(0, 5).map((f) => `${f.kind}: ${f.summary.slice(0, 100)}`).join(' · ') +
+        (newFindings.length > 5 ? ` · +${newFindings.length - 5} more` : ''),
+        { refs: newFindings.slice(0, 5).map((f) => `finding:${f.signature.slice(0, 40)}`) })
+    }
   }
   _lastRun = now
   return { recorded: findings.length, findings: findings.length, staged }

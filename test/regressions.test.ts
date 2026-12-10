@@ -5,6 +5,11 @@ import assert from 'node:assert/strict'
 import { entityMentions } from '../src/dispatch.ts'
 import { isIgnored, slug } from '../src/proposals.ts'
 import { assertAllowedPath } from '../src/handlers.ts'
+import { ingestJournal, journalRecent } from '../src/journal.ts'
+import { db } from '../src/db.ts'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 test('entity mention: word boundaries, no substring false-positives', () => {
   const ents = [
@@ -45,4 +50,20 @@ test('assertAllowedPath: traversal and outside-roots rejected', () => {
   // inside an allowed root resolves fine
   const ok = assertAllowedPath('C:\\Users\\htsou\\CascadeProjects\\sentinal-copilot\\package.json')
   assert.ok(ok.endsWith('package.json'))
+})
+
+test('journal ingest: idempotent, malformed lines skipped', () => {
+  // contract: journal/*.jsonl -> journal_entries, id PK dedupes re-runs
+  const dir = mkdtempSync(join(tmpdir(), 'journal-'))
+  const good = JSON.stringify({ id: 'test-journal-1', ts: '2026-12-10T00:00:00Z', author: 'devin', kind: 'handoff', summary: 'test entry', refs: [], supersedes: null })
+  const bad = '{not json'
+  writeFileSync(join(dir, '2026-12.devin.jsonl'), good + '\n' + bad + '\n' + good + '\n')
+  const r1 = ingestJournal(dir)
+  assert.equal(r1.ingested, 1) // dup line + malformed both skipped
+  const r2 = ingestJournal(dir)
+  assert.equal(r2.ingested, 0) // re-run is a no-op
+  const row = db.prepare("SELECT * FROM journal_entries WHERE id='test-journal-1'").get() as any
+  assert.equal(row.author, 'devin')
+  assert.equal(row.kind, 'handoff')
+  db.prepare("DELETE FROM journal_entries WHERE id='test-journal-1'").run()
 })

@@ -70,6 +70,8 @@
     <div id="searchOut"></div>
     <h2 style="margin-top:14px">Proactive feed</h2>
     <div id="proactiveFeed"><span class="muted">…</span></div>
+    <h2 style="margin-top:14px">Work journal</h2>
+    <div id="journalFeed"><span class="muted">…</span></div>
   </section>
   <section>
     <h2>GPU / Models</h2>
@@ -598,6 +600,12 @@ async function loadProactive() {
     $('proactiveFeed').innerHTML = msgs.length ? msgs.map(x =>
       `<div class="hit" style="margin:3px 0"><span class="muted">${(x.ts||'').slice(5,16)}</span> ${esc(String(x.content).replace(/^\[system\] /,''))}</div>`).join('')
       : '<span class="muted">no observations yet</span>'
+    // shared work journal — harry/devin/copilot entries (sentinal-ops/journal)
+    const j = await fetch('/ops/journal?limit=8').then(j)
+    const je = j.entries || []
+    $('journalFeed').innerHTML = je.length ? je.map(x =>
+      `<div class="hit" style="margin:3px 0"><span class="tag">${x.author}/${x.kind}</span> <span class="muted">${(x.ts||'').slice(5,16)}</span> ${escapeHtml(String(x.summary).slice(0,110))}</div>`).join('')
+      : '<span class="muted">journal empty</span>'
   } catch(e) { /* proactive optional */ }
 }
 

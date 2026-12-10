@@ -259,6 +259,12 @@ const server = createServer(async (req: any, res: any) => {
       return json(res, 200, await opsLens())
     }
 
+    if (req.method === 'GET' && p === '/ops/journal') {
+      const { journalRecent, ingestJournal } = await import('./journal.ts')
+      ingestJournal()
+      return json(res, 200, { entries: journalRecent(Math.min(Number(url.searchParams.get('limit') || 30), 200)) })
+    }
+
     if (req.method === 'GET' && p === '/ops/proactive') {
       return json(res, 200, {
         status: proactiveStatus(),
@@ -358,6 +364,18 @@ const server = createServer(async (req: any, res: any) => {
             : 'rejected by operator'
         sessionNote(sess, `Approval #${id} (${row.tool_name}) ${outcome}.`)
       }
+      // curated journal event: approval resolution is a state transition
+      // worth the shared record (approve/reject/execute/error)
+      try {
+        const { journalAppend } = await import('./journal.ts')
+        const args = JSON.parse(row.args_json || '{}')
+        const src = args.src || args.path || args.file || ''
+        journalAppend('copilot', 'event',
+          `approval #${id} (${row.tool_name}) ${status}` +
+          (src ? ` — ${String(src).slice(-80)}` : '') +
+          (status === 'approved_executed' && result?.dst ? ` → ${String(result.dst).slice(-80)}` : ''),
+          { refs: [`approval:${id}`, row.tool_name] })
+      } catch { /* journal write must never break resolution */ }
       return json(res, 200, { ok: true, id, decision: status, result })
     }
 
