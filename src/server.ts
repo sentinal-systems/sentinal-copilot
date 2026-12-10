@@ -42,6 +42,14 @@ import('./mirror.ts').then((m) => {
   if (r.imported || r.resolved) console.log(`[mirror] hydrated ${r.imported} findings, resolved ${r.resolved}`)
 }).catch(() => { /* mirror optional */ })
 
+// publish current state on boot too — launching the copilot IS a sync
+// event, don't make remote viewers wait for the next hourly tick
+setTimeout(() => {
+  import('./mirror.ts').then((m) => m.publishMirror())
+    .then((r) => { if (r.pushed || r.committed) console.log('[mirror] boot publish:', JSON.stringify(r)) })
+    .catch(() => {})
+}, 10_000)
+
 const startedAt = Date.now()
 // build stamp: HEAD sha at daemon start — Start-Copilot.ps1 compares it to
 // `git rev-parse HEAD` and restarts the daemon when the checkout moved on
