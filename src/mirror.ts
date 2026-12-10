@@ -164,7 +164,24 @@ export async function publishMirror(): Promise<MirrorResult> {
   const push = await git(['push'])
   if (push.code !== 0) return { ...out, error: `git push: ${push.out.slice(0, 200)}` }
   out.pushed = true
-  // NOTE: dist-ops-web republish is ops-sync.ps1's job (scheduled) —
-  // single writer for the bundle avoids dist commit races.
+
+  // mirror/usage/journal content changed → rebuild dist-ops-web so the
+  // VPS actually serves it (ops-sync also republishes, but only ~daily —
+  // mirror freshness shouldn't wait for it). Rebase-safe like the main push.
+  if (ex.changed || changedFiles.length > 0) {
+    const pub = await new Promise<GitResult>((res) => {
+      execFile('node', ['web/publish.mjs'], { cwd: OPS_DIR, timeout: GIT_TIMEOUT },
+        (e, so, se) => res({ code: e ? 1 : 0, out: String(so || '') + String(se || '') }))
+    })
+    if (pub.code === 0) {
+      await git(['add', '--', 'web/dist-ops-web'])
+      const d2 = await git(['diff', '--cached', '--name-only'])
+      if (d2.out.trim()) {
+        await git(['commit', '-m', 'ops-web: republish mirror bundle (findings + journal + usage)'])
+        await git(['pull', '--rebase', '--autostash'])
+        await git(['push'])
+      }
+    }
+  }
   return out
 }
