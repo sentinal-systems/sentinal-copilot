@@ -7,7 +7,7 @@ import { isIgnored, slug } from '../src/proposals.ts'
 import { assertAllowedPath } from '../src/handlers.ts'
 import { ingestJournal, journalRecent, recallJournal } from '../src/journal.ts'
 import { db } from '../src/db.ts'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -67,7 +67,8 @@ test('journal ingest: idempotent, malformed lines skipped', async () => {
   assert.equal(row.kind, 'handoff')
   db.prepare("DELETE FROM journal_entries WHERE id='test-journal-1'").run()
   db.prepare("DELETE FROM journal_embeddings WHERE entry_id='test-journal-1'").run()
-  await ingestJournal(dir) // rebuilds journal_fts — drops the test row
+  rmSync(join(dir, '2026-12.devin.jsonl'))
+  await ingestJournal(dir) // empty dir -> FTS rebuild drops the orphaned test row
 })
 
 test('journal recall: superseded entries excluded, refs are searchable', async () => {
@@ -94,6 +95,7 @@ test('journal recall: superseded entries excluded, refs are searchable', async (
   } finally {
     db.prepare("DELETE FROM journal_entries WHERE id LIKE 'test-%'").run()
     db.prepare("DELETE FROM journal_embeddings WHERE entry_id LIKE 'test-%'").run()
-    await ingestJournal(dir) // rebuilds journal_fts from journal_entries — drops orphaned test rows
+    rmSync(join(dir, '2026-12.devin.jsonl'))
+    await ingestJournal(dir) // empty dir -> FTS rebuild drops orphaned test rows
   }
 })
