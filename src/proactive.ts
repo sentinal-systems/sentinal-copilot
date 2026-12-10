@@ -140,7 +140,7 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
   // keep the file index fresh — drift verdicts are only meaningful if the
   // index isn't older than the atlas scan that produced them
   const { maybeReindex } = await import('./indexer.ts')
-  await maybeReindex().catch((e) => { _lastError = `reindex: ${String(e).slice(0, 200)}` })
+  const reindexResult = await maybeReindex().catch((e) => { _lastError = `reindex: ${String(e).slice(0, 200)}`; return 'error' as const })
   // ingest shared work journal (sentinal-ops/journal/) — idempotent
   const { ingestJournal, journalAppend } = await import('./journal.ts')
   await ingestJournal().catch(() => {})
@@ -205,8 +205,21 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
   const { publishMirror } = await import('./mirror.ts')
   const mir = await publishMirror().catch((e) => ({ error: String(e).slice(0, 200) }))
   if ((mir as any).error) _lastError = `mirror: ${(mir as any).error}`
+
+  // index refreshed → the estate changed → atlas rescan + ops-web
+  // republish + push, so the VPS mirror tracks reality ~daily without a
+  // separate schedule. Runs after publishMirror so journal/mirror commits
+  // are already in the tree the bundle picks up.
+  let opsSyncResult: unknown = null
+  if (reindexResult === 'ran') {
+    const { opsSync } = await import('./handlers.ts')
+    opsSyncResult = await opsSync().then((r: any) => r.output?.slice(-300) || 'ok').catch((e) => {
+      _lastError = `ops-sync: ${String(e).slice(0, 200)}`
+      return null
+    })
+  }
   _lastRun = now
-  return { recorded: findings.length, findings: findings.length, staged, mirror: mir }
+  return { recorded: findings.length, findings: findings.length, staged, mirror: mir, ops_sync: opsSyncResult }
 }
 
 export function proactiveStatus() {
