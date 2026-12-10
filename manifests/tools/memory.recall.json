@@ -1,6 +1,6 @@
 {
   "name": "memory.recall",
-  "description": "Recall past work-journal entries (decisions, handoffs, events by harry/devin/copilot) by meaning AND keywords via reciprocal-rank fusion. Use for 'what did we decide about X', 'what happened with Y last week', 'who approved Z' — questions about work HISTORY, not current estate state. The dispatch context only shows the ~12 most recent entries; this reaches the whole record.",
+  "description": "Recall past work-journal entries (decisions, handoffs, events by harry/devin/copilot) AND chat-message history by meaning AND keywords via reciprocal-rank fusion. Use for 'what did we decide about X', 'what did we talk about Tuesday', 'who approved Z', 'did that file move go through' — questions about work HISTORY, not current estate state. The dispatch context only shows the ~12 most recent journal entries; this reaches the whole record.",
   "safety_tier": "T0",
   "network": false,
   "version": "1.0.0",

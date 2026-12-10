@@ -119,6 +119,16 @@ CREATE TABLE IF NOT EXISTS journal_embeddings(
 CREATE VIRTUAL TABLE IF NOT EXISTS journal_fts USING fts5(
   summary, entry_id UNINDEXED, tokenize = 'unicode61'
 );
+CREATE TABLE IF NOT EXISTS message_embeddings(
+  msg_id INTEGER PRIMARY KEY,
+  vec BLOB NOT NULL,
+  model TEXT NOT NULL,
+  src TEXT,
+  embedded_at INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  content, msg_id UNINDEXED, tokenize = 'unicode61'
+);
 `)
 
 // v3: q8 scalar quantization — vec holds dim int8 values, scale holds the
@@ -132,6 +142,10 @@ if (!embCols.includes('scale')) {
 const jembCols = (db.prepare('PRAGMA table_info(journal_embeddings)').all() as any[]).map((c) => c.name)
 if (!jembCols.includes('src')) {
   db.exec('ALTER TABLE journal_embeddings ADD COLUMN src TEXT')
+}
+const membCols = (db.prepare('PRAGMA table_info(message_embeddings)').all() as any[]).map((c) => c.name)
+if (!membCols.includes('src')) {
+  db.exec('ALTER TABLE message_embeddings ADD COLUMN src TEXT')
 }
 
 export { db }

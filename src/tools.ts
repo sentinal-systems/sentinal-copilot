@@ -29,6 +29,7 @@ const HANDLER_MAP: Record<string, (args: any) => Promise<any>> = {
   'builtin:fsReadSnippet': handlers.fsReadSnippet,
   'builtin:estateMoveFile': handlers.estateMoveFile,
   'builtin:copilotStatus': handlers.copilotStatus,
+  'builtin:usageStats': handlers.usageStats,
   'builtin:opsEntities': handlers.opsEntities,
   'builtin:opsDigest': handlers.opsDigest,
   'builtin:githubRepos': handlers.githubRepos,

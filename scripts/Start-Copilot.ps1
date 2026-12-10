@@ -1,6 +1,6 @@
-# Start-Copilot.ps1 — bring the whole stack up, env-safe.
+# Start-Copilot.ps1 - bring the whole stack up, env-safe.
 # Daemon on :8890 (spawned hidden if not already listening), then the
-# Electron console. Sanitises ELECTRON_RUN_AS_NODE — when that var leaks
+# Electron console. Sanitises ELECTRON_RUN_AS_NODE - when that var leaks
 # into the environment electron.exe runs main.cjs as plain Node and exits
 # silently (burned us three times).
 param([switch]$NoConsole)
@@ -17,7 +17,7 @@ function Test-Daemon {
 }
 
 if (-not (Test-Daemon)) {
-  Write-Host "daemon down — starting node src/server.ts"
+  Write-Host "daemon down - starting node src/server.ts"
   Start-Process -FilePath 'node' -ArgumentList 'src/server.ts' `
     -WorkingDirectory $root -WindowStyle Hidden
   $up = $false
@@ -35,9 +35,9 @@ if (-not $NoConsole) {
   Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
   $electron = Join-Path $root 'console\node_modules\electron\dist\electron.exe'
   if (Test-Path $electron) {
-    Start-Process -FilePath $electron -ArgumentList $root -WorkingDirectory (Join-Path $root 'console')
+    Start-Process -FilePath $electron -ArgumentList (Join-Path $root 'console') -WorkingDirectory (Join-Path $root 'console')
     Write-Host "console launched"
   } else {
-    Write-Warning "electron not installed — run 'npm install' in console/"
+    Write-Warning "electron not installed - run 'npm install' in console/"
   }
 }

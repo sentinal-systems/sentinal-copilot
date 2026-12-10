@@ -576,6 +576,27 @@ export async function copilotStatus() {
   return { airgap: config.airgap, ollama: await ollamaStatus(), index: indexStats() }
 }
 
+// --- usage stats — is the copilot actually being used? Derived from
+// audit_log (every tool hop + dispatch) and conversations/messages.
+export async function usageStats() {
+  const day = (db.prepare(`SELECT COUNT(*) c FROM audit_log WHERE date(ts)=date('now')`).get() as any).c
+  const week = (db.prepare(`SELECT COUNT(*) c FROM audit_log WHERE ts >= datetime('now','-7 days')`).get() as any).c
+  const dispatches = (db.prepare(`SELECT COUNT(DISTINCT request_id) c FROM audit_log WHERE request_id IS NOT NULL AND request_id != ''`).get() as any).c
+  const sessions = (db.prepare('SELECT COUNT(*) c FROM conversations').get() as any).c
+  const msgs = (db.prepare('SELECT COUNT(*) c FROM messages').get() as any).c
+  const tools = db.prepare(`SELECT COALESCE(tool_name,'(dispatch)') t, COUNT(*) c FROM audit_log GROUP BY t ORDER BY c DESC LIMIT 6`).all()
+  const lat = db.prepare(`SELECT AVG(latency_ms) a, MAX(latency_ms) m FROM audit_log WHERE latency_ms IS NOT NULL`).get() as any
+  const appr = db.prepare(`SELECT decision, COUNT(*) c FROM pending_approvals GROUP BY decision`).all()
+  const first = (db.prepare('SELECT MIN(ts) t FROM audit_log').get() as any).t
+  const last = (db.prepare('SELECT MAX(ts) t FROM audit_log').get() as any).t
+  return {
+    audit_rows_today: day, audit_rows_7d: week, dispatches_total: dispatches,
+    sessions, messages: msgs,
+    top_tools: tools, avg_latency_ms: lat?.a ? Math.round(lat.a) : null, max_latency_ms: lat?.m ?? null,
+    approvals: appr, first_activity: first, last_activity: last,
+  }
+}
+
 // --- builtin:estateMoveFile (T1 — executed only via approval resolution) ---
 export async function estateMoveFile(args: { src: string; dst: string }) {
   const src = assertAllowedPath(args.src)

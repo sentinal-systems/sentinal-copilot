@@ -1,0 +1,13 @@
+{
+  "name": "copilot.usage",
+  "description": "Usage statistics for the copilot itself: dispatches, sessions, tool-call histogram, latency, approval outcomes, activity window. Use for 'am I using this', 'what's been asked', 'is it fast enough' meta-questions about the copilot.",
+  "safety_tier": "T0",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "handler": "builtin:usageStats"
+}

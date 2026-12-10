@@ -87,9 +87,9 @@ test('journal recall: superseded entries excluded, refs are searchable', async (
   await ingestJournal(dir)
   try {
     const r = await recallJournal('resonatex build artifacts', 10)
-    const ids = r.results.map((x: any) => x.id)
-    assert.ok(!ids.includes('test-sup-old'), 'superseded entry must not surface')
-    assert.equal(ids[0], 'test-sup-new', 'replacement decision ranks first')
+    const journalHits = r.results.filter((x: any) => x.source === 'journal').map((x: any) => x.id)
+    assert.ok(!journalHits.includes('test-sup-old'), 'superseded entry must not surface')
+    assert.equal(journalHits[0], 'test-sup-new', 'replacement decision ranks first among journal hits')
     const rh = await recallJournal('d5eaf58', 10)
     assert.ok(rh.results.some((x: any) => x.id === 'test-ref-hash'), 'commit ref must be recallable')
   } finally {

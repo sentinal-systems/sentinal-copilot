@@ -132,7 +132,39 @@ export async function ingestJournal(dir: string = JOURNAL_DIR): Promise<{ files:
     insFts.run(entryText({ ...r, refs: r.refs_json ? JSON.parse(r.refs_json) : [] }), r.id)
   }
   const embedded = await embedPendingJournal()
+  await syncMessageIndex().catch(() => 0)
   return { files, ingested, embedded }
+}
+
+// --- chat message index: same derived-data pattern as the journal ---
+// messages_fts rebuilt wholesale; message_embeddings filled for rows
+// whose src drifted. Recall reaches chat history, not just the journal.
+const insMsgFts = db.prepare('INSERT INTO messages_fts(content, msg_id) VALUES(?,?)')
+const insMsgEmb = db.prepare('INSERT OR REPLACE INTO message_embeddings(msg_id, vec, model, src, embedded_at) VALUES(?,?,?,?,?)')
+
+function msgText(m: { role: string; content: string }): string {
+  return `[${m.role}] ${m.content}`.slice(0, 600)
+}
+
+export async function syncMessageIndex(limit = 64): Promise<number> {
+  db.exec('DELETE FROM messages_fts')
+  const msgs = db.prepare('SELECT id,role,content FROM messages ORDER BY id').all() as any[]
+  for (const m of msgs) insMsgFts.run(msgText(m), m.id)
+  const rows = db.prepare(`SELECT m.id, m.role, m.content, e.src FROM messages m
+    LEFT JOIN message_embeddings e ON e.msg_id = m.id ORDER BY m.id LIMIT 500`).all() as any[]
+  const pending = rows.filter((r) => r.src !== msgText(r)).slice(0, limit)
+  if (!pending.length) return 0
+  try {
+    const { embedBatch } = await import('./embedder.ts')
+    const texts = pending.map((r) => msgText(r))
+    const embs = await embedBatch(texts)
+    if (embs.length !== pending.length) return 0
+    const now = Date.now()
+    for (let i = 0; i < pending.length; i++) {
+      insMsgEmb.run(pending[i].id, Buffer.from(new Float32Array(embs[i]).buffer), MODEL, texts[i], now)
+    }
+    return pending.length
+  } catch { return 0 }
 }
 
 export function journalRecent(limit = 20): any[] {
@@ -150,11 +182,21 @@ export function journalContext(limit = 12): string {
     `- ${r.ts.slice(0, 16)} ${r.author}/${r.kind}: ${String(r.summary).slice(0, 160)}`).join('\n')
 }
 
-// --- recall: RRF fusion of vector similarity + FTS5 keyword rank ---
-// journal_context only covers the recent tail; this reaches the whole
-// record. Two ranked lists (cosine over journal_embeddings, bm25 over
-// journal_fts) fused by Reciprocal Rank Fusion — a match strong in either
-// channel surfaces, neither channel can veto the other.
+// --- recall: RRF fusion across BOTH memory stores ---
+// The shared journal (decisions/handoffs/events) AND chat messages
+// (what was actually said). Chat hits are keyed 'msg:<id>' so the two
+// id spaces never collide. Channels: one merged cosine ranking over both
+// embedding tables + one bm25 ranking per FTS table, fused by RRF.
+
+interface VecSource { table: string; idcol: string; prefix: string }
+const VEC_SOURCES: VecSource[] = [
+  { table: 'journal_embeddings', idcol: 'entry_id', prefix: '' },
+  { table: 'message_embeddings', idcol: 'msg_id', prefix: 'msg:' },
+]
+const FTS_SOURCES: { fts: string; idcol: string; prefix: string }[] = [
+  { fts: 'journal_fts', idcol: 'entry_id', prefix: '' },
+  { fts: 'messages_fts', idcol: 'msg_id', prefix: 'msg:' },
+]
 
 function ftsQuery(q: string): string {
   const words = q.toLowerCase().match(/[a-z0-9]+/g) || []
@@ -162,29 +204,37 @@ function ftsQuery(q: string): string {
 }
 
 function vecToRanked(qvec: Float32Array, limit: number): Map<string, number> {
-  const rows = db.prepare('SELECT entry_id, vec FROM journal_embeddings').all() as { entry_id: string; vec: Buffer }[]
+  const scored: { id: string; score: number }[] = []
   let qn = 0
   for (let j = 0; j < qvec.length; j++) qn += qvec[j] * qvec[j]
   qn = Math.sqrt(qn) || 1
-  const scored = rows.map((r) => {
-    const dim = r.vec.length / 4
-    const ab = r.vec.buffer.slice(r.vec.byteOffset, r.vec.byteOffset + r.vec.byteLength)
-    const v = new Float32Array(ab)
-    let dot = 0, n = 0
-    for (let j = 0; j < dim; j++) { dot += v[j] * qvec[j]; n += v[j] * v[j] }
-    return { id: r.entry_id, score: dot / ((Math.sqrt(n) || 1) * qn) }
-  }).sort((a, b) => b.score - a.score).slice(0, limit)
-  return new Map(scored.map((s, i) => [s.id, i + 1])) // id -> rank (1-based)
+  for (const s of VEC_SOURCES) {
+    const rows = db.prepare(`SELECT ${s.idcol} AS id, vec FROM ${s.table}`).all() as { id: string | number; vec: Buffer }[]
+    for (const r of rows) {
+      const ab = r.vec.buffer.slice(r.vec.byteOffset, r.vec.byteOffset + r.vec.byteLength)
+      const v = new Float32Array(ab)
+      const dim = Math.min(v.length, qvec.length)
+      let dot = 0, n = 0
+      for (let j = 0; j < dim; j++) { dot += v[j] * qvec[j]; n += v[j] * v[j] }
+      scored.push({ id: s.prefix + r.id, score: dot / ((Math.sqrt(n) || 1) * qn) })
+    }
+  }
+  scored.sort((a, b) => b.score - a.score)
+  return new Map(scored.slice(0, limit).map((s, i) => [s.id, i + 1]))
 }
 
-function ftsToRanked(q: string, limit: number): Map<string, number> {
-  const fq = ftsQuery(q)
-  if (!fq) return new Map()
+function ftsRanked(fq: string, fts: string, idcol: string, prefix: string, limit: number): Map<string, number> {
   try {
-    const rows = db.prepare(`SELECT entry_id, bm25(journal_fts) AS s FROM journal_fts
-      WHERE journal_fts MATCH ? ORDER BY s LIMIT ?`).all(fq, limit) as any[]
-    return new Map(rows.map((r, i) => [r.entry_id, i + 1]))
-  } catch { return new Map() } // FTS syntax edge — degrade to vector-only
+    const rows = db.prepare(`SELECT ${idcol} AS id, bm25(${fts}) AS s FROM ${fts}
+      WHERE ${fts} MATCH ? ORDER BY s LIMIT ?`).all(fq, limit) as any[]
+    return new Map(rows.map((r, i) => [prefix + r.id, i + 1]))
+  } catch { return new Map() } // FTS syntax edge — degrade gracefully
+}
+
+function ftsToRanked(q: string, limit: number): Map<string, number>[] {
+  const fq = ftsQuery(q)
+  if (!fq) return []
+  return FTS_SOURCES.map((s) => ftsRanked(fq, s.fts, s.idcol, s.prefix, limit))
 }
 
 const RRF_K = 60
@@ -201,14 +251,17 @@ export async function recallJournal(q: string, limit = 8): Promise<any> {
     vecRank = vecToRanked(await embedQuery(query), k * 2)
     vectorOk = true
   } catch { /* embedder down — keyword-only recall */ }
-  const kwRank = ftsToRanked(query, k * 2)
+  const kwRanks = ftsToRanked(query, k * 2)
 
   const scores = new Map<string, number>()
-  for (const [id, rank] of vecRank) scores.set(id, (scores.get(id) || 0) + 1 / (RRF_K + rank))
-  for (const [id, rank] of kwRank) scores.set(id, (scores.get(id) || 0) + 1 / (RRF_K + rank))
+  const addRank = (rank: Map<string, number>) => {
+    for (const [id, r] of rank) scores.set(id, (scores.get(id) || 0) + 1 / (RRF_K + r))
+  }
+  addRank(vecRank)
+  for (const r of kwRanks) addRank(r)
 
-  // supersede filter: an entry pointed at by a newer entry's `supersedes`
-  // is corrected history — it must not tie with or outrank its replacement
+  // supersede filter: journal entries pointed at by a newer entry's
+  // `supersedes` are corrected history — chat hits are never superseded
   const superseded = new Set(
     (db.prepare('SELECT supersedes FROM journal_entries WHERE supersedes IS NOT NULL').all() as any[])
       .map((r) => r.supersedes))
@@ -216,10 +269,19 @@ export async function recallJournal(q: string, limit = 8): Promise<any> {
   // light recency decay: floor 0.4 so old entries still surface, but a
   // months-old ruling doesn't outrank this week's on a near-tie
   const now = Date.now()
-  const getTs = db.prepare('SELECT ts FROM journal_entries WHERE id=?')
+  const getJournalTs = db.prepare('SELECT ts FROM journal_entries WHERE id=?')
+  const getMsgTs = db.prepare("SELECT ts FROM messages WHERE id=?")
   const decay = (id: string) => {
-    const ts = (getTs.get(id) as any)?.ts
-    const ageDays = ts ? (now - new Date(ts).getTime()) / 86400000 : 0
+    let t = 0
+    if (id.startsWith('msg:')) {
+      const row = getMsgTs.get(Number(id.slice(4))) as any
+      // messages.ts is 'YYYY-MM-DD HH:MM:SS' UTC
+      t = row?.ts ? new Date(String(row.ts).replace(' ', 'T') + 'Z').getTime() : 0
+    } else {
+      const row = getJournalTs.get(id) as any
+      t = row?.ts ? new Date(row.ts).getTime() : 0
+    }
+    const ageDays = t ? (now - t) / 86400000 : 0
     return 0.4 + 0.6 * Math.exp(-ageDays / 180)
   }
 
@@ -232,18 +294,30 @@ export async function recallJournal(q: string, limit = 8): Promise<any> {
       return [id, f] as const
     })
     .sort((a, b) => b[1] - a[1]).slice(0, k).map(([id]) => id)
-  const get = db.prepare('SELECT id,ts,author,kind,summary,supersedes FROM journal_entries WHERE id=?')
+
   const results = ids.map((id) => {
-    const r: any = get.get(id)
+    if (id.startsWith('msg:')) {
+      const r: any = db.prepare('SELECT id,session,role,content,ts FROM messages WHERE id=?').get(Number(id.slice(4)))
+      if (!r) return null
+      return { source: 'chat', id, session: r.session, role: r.role,
+        summary: String(r.content).slice(0, 300), ts: r.ts,
+        score: Number(finalScores.get(id)!.toFixed(5)),
+        vec_rank: vecRank.get(id) ?? null }
+    }
+    const r: any = db.prepare('SELECT id,ts,author,kind,summary,supersedes FROM journal_entries WHERE id=?').get(id)
     if (!r) return null
-    return { ...r, score: Number(finalScores.get(id)!.toFixed(5)),
-      vec_rank: vecRank.get(id) ?? null, kw_rank: kwRank.get(id) ?? null }
+    return { source: 'journal', ...r, score: Number(finalScores.get(id)!.toFixed(5)),
+      vec_rank: vecRank.get(id) ?? null }
   }).filter(Boolean)
 
-  const total = (db.prepare('SELECT COUNT(*) c FROM journal_entries').get() as any).c
   return {
     q, model: MODEL, vector: vectorOk,
-    coverage: { entries: total, embedded: (db.prepare('SELECT COUNT(*) c FROM journal_embeddings').get() as any).c },
+    coverage: {
+      journal_entries: (db.prepare('SELECT COUNT(*) c FROM journal_entries').get() as any).c,
+      journal_embedded: (db.prepare('SELECT COUNT(*) c FROM journal_embeddings').get() as any).c,
+      messages: (db.prepare('SELECT COUNT(*) c FROM messages').get() as any).c,
+      messages_embedded: (db.prepare('SELECT COUNT(*) c FROM message_embeddings').get() as any).c,
+    },
     coverage_note: vectorOk ? null : 'embedding model unavailable — keyword-only recall; a missing match is not proof of absence',
     results,
   }

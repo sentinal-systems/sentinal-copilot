@@ -77,6 +77,7 @@
     <h2>GPU / Models</h2>
     <div id="gpuInfo" class="muted">…</div>
     <div class="vram"><div id="vramBar" style="width:0%"></div></div>
+    <div id="usageInfo" class="muted" style="margin-top:4px">…</div>
     <h2 style="margin-top:14px">Estate index</h2>
     <div class="idxbar"><div id="idxBar" style="width:0%"></div></div>
     <div id="idxInfo" class="muted" style="margin-top:4px">…</div>
@@ -151,7 +152,7 @@ async function refresh() {
     $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
     $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files ?? '?'} files${s.index?.last ? ' · last scan ' + s.index.last.last_run.slice(0,19) : ' · indexing…'}`
     $('apprCount').textContent = s.pending_approvals ? `(${s.pending_approvals})` : ''
-    loadApprovals(); loadAudit(); loadIndexProgress(); loadEmbedProgress(); loadOpsSummary(); loadProactive()
+    loadApprovals(); loadAudit(); loadIndexProgress(); loadEmbedProgress(); loadOpsSummary(); loadProactive(); loadUsage()
   } catch(e) { $('health').textContent='down'; $('health').className='chip off' }
 }
 
@@ -586,6 +587,18 @@ function opsPick(id) {
     ` <button onclick="$('opsDetail').style.display='none'" style="padding:1px 8px;font-size:10px;margin-left:4px">✕</button>`
 }
 window.opsPick = opsPick
+
+async function loadUsage() {
+  try {
+    const u = await fetch('/ops/usage').then(j)
+    const top = (u.top_tools || [])[0]
+    $('usageInfo').textContent =
+      `usage: ${u.audit_rows_today} hops today · ${u.audit_rows_7d} this week · ` +
+      `${u.dispatches_total} dispatches · ${u.sessions} sessions · ` +
+      (u.avg_latency_ms ? `avg ${(u.avg_latency_ms / 1000).toFixed(1)}s` : '') +
+      (top ? ` · top tool ${top.t}×${top.c}` : '')
+  } catch(e) { /* usage optional */ }
+}
 
 async function loadProactive() {
   try {

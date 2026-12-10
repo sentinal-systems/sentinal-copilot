@@ -259,6 +259,11 @@ const server = createServer(async (req: any, res: any) => {
       return json(res, 200, await opsLens())
     }
 
+    if (req.method === 'GET' && p === '/ops/usage') {
+      const { usageStats } = await import('./handlers.ts')
+      return json(res, 200, await usageStats())
+    }
+
     if (req.method === 'GET' && p === '/ops/journal') {
       const { journalRecent, ingestJournal } = await import('./journal.ts')
       await ingestJournal()
