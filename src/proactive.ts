@@ -200,8 +200,13 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
         { refs: newFindings.slice(0, 5).map((f) => `finding:${f.signature.slice(0, 40)}`) })
     }
   }
+  // publish snapshot to sentinal-ops git — the read-only mirror channel
+  // every other device (VPS, PC2, phone) hydrates from. Non-fatal.
+  const { publishMirror } = await import('./mirror.ts')
+  const mir = await publishMirror().catch((e) => ({ error: String(e).slice(0, 200) }))
+  if ((mir as any).error) _lastError = `mirror: ${(mir as any).error}`
   _lastRun = now
-  return { recorded: findings.length, findings: findings.length, staged }
+  return { recorded: findings.length, findings: findings.length, staged, mirror: mir }
 }
 
 export function proactiveStatus() {

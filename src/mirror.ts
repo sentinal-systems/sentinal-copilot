@@ -1,0 +1,113 @@
+// Mirror publisher — the VPS/client sync channel. copilot.db state that
+// can't ride git any other way (proactive findings) is exported to
+// sentinal-ops/mirror/findings.json; journal shards and mirror output
+// are then committed + pushed so any device hydrates by `git pull`.
+// The VPS serves the repo read-only; clients ingest locally. Snapshot,
+// not sync — write-back stays per-author journal shards.
+//
+// Gates (per ops review):
+//  - hash-diff: findings.json only rewrites when the OPEN findings set
+//    changes — seen_count/last_seen churn doesn't fill git history
+//  - rebase-safe push: pull --rebase --autostash first, tight timeouts,
+//    non-fatal — a phone-side journal append can't wedge the tick
+//  - staged paths only: mirror/ + journal/, never unrelated dirty state
+
+import { execFile, execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { resolve } from 'node:path'
+import { db, ROOT, config } from './db.ts'
+
+const OPS_DIR = resolve(ROOT, '..', 'sentinal-ops')
+const MIRROR_DIR = resolve(OPS_DIR, 'mirror')
+const STATE_FILE = resolve(MIRROR_DIR, 'findings.json')
+const STATE_HASH_FILE = resolve(MIRROR_DIR, '.findings.hash')
+const GIT_TIMEOUT = 60_000
+
+const BUILD = (() => {
+  try {
+    return execSync('git rev-parse HEAD', { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
+  } catch { return 'unknown' }
+})()
+
+interface GitResult { code: number; out: string }
+function git(args: string[]): Promise<GitResult> {
+  return new Promise((res) => {
+    execFile('git', ['-C', OPS_DIR, ...args], { timeout: GIT_TIMEOUT }, (e, stdout, stderr) => {
+      const code = e ? (typeof e.code === 'number' ? e.code : 1) : 0
+      res({ code, out: String(stdout || '') + String(stderr || '') })
+    })
+  })
+}
+
+// Canonical open-findings list — stable ordering, volatile fields kept
+// (they're part of state) but hashed so identical sets don't rewrite.
+function openFindings(): any[] {
+  return db.prepare(
+    `SELECT kind, signature, summary, first_seen, last_seen, seen_count
+     FROM proactive_findings WHERE resolved=0 ORDER BY kind, signature`
+  ).all() as any[]
+}
+
+export function exportFindings(): { changed: boolean; count: number } {
+  const findings = openFindings()
+  const hash = createHash('sha256').update(JSON.stringify(findings)).digest('hex')
+  mkdirSync(MIRROR_DIR, { recursive: true })
+  const prev = existsSync(STATE_HASH_FILE) ? readFileSync(STATE_HASH_FILE, 'utf8').trim() : null
+  if (prev === hash && existsSync(STATE_FILE)) return { changed: false, count: findings.length }
+  const payload = {
+    generated_at: new Date().toISOString(),
+    build: BUILD,
+    host: hostname(),
+    findings,
+  }
+  writeFileSync(STATE_FILE, JSON.stringify(payload, null, 2) + '\n')
+  writeFileSync(STATE_HASH_FILE, hash)
+  return { changed: true, count: findings.length }
+}
+
+export interface MirrorResult {
+  exported: boolean
+  committed: boolean
+  pushed: boolean
+  error?: string
+}
+
+export async function publishMirror(): Promise<MirrorResult> {
+  const out: MirrorResult = { exported: false, committed: false, pushed: false }
+  if ((config as any).mirror_publish === false) return { ...out, error: 'mirror_publish disabled' }
+  if (!existsSync(resolve(OPS_DIR, '.git'))) return { ...out, error: 'no sentinal-ops checkout' }
+
+  const ex = exportFindings()
+  out.exported = ex.changed
+
+  // stage only mirror + journal — proposals inbox and other dirty state
+  // belong to their own commit flows
+  await git(['add', '--', 'mirror/', 'journal/'])
+  const staged = await git(['diff', '--cached', '--quiet'])
+  const hasChanges = staged.code === 1 // exit 1 = diffs exist; >1 = git error
+  if (staged.code > 1) return { ...out, error: `git diff: ${staged.out.slice(0, 200)}` }
+
+  // unpushed commits ahead of upstream? retry the push even without new changes
+  let ahead = 0
+  if (!hasChanges) {
+    const ab = await git(['rev-list', '--count', '@{u}..HEAD'])
+    if (ab.code === 0) ahead = parseInt(ab.out.trim(), 10) || 0
+  }
+
+  if (hasChanges) {
+    const c = await git(['commit', '-m', `copilot mirror: findings snapshot + journal (${ex.count} open)`])
+    if (c.code !== 0) return { ...out, error: `git commit: ${c.out.slice(0, 200)}` }
+    out.committed = true
+  }
+  if (!hasChanges && ahead === 0) return out
+
+  // rebase-safe: upstream may have moved (phone journal append, manual edit)
+  const pull = await git(['pull', '--rebase', '--autostash'])
+  if (pull.code !== 0) return { ...out, error: `git pull --rebase: ${pull.out.slice(0, 200)}` }
+  const push = await git(['push'])
+  if (push.code !== 0) return { ...out, error: `git push: ${push.out.slice(0, 200)}` }
+  out.pushed = true
+  return out
+}
