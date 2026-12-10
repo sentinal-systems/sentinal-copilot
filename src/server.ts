@@ -8,6 +8,7 @@
 // POST /estate/reindex
 
 import { createServer } from 'node:http'
+import { execSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, existsSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
@@ -35,6 +36,12 @@ import('./embedder.ts').then(async ({ startEmbedder }) => {
 startProactive()
 
 const startedAt = Date.now()
+// build stamp: HEAD sha at daemon start — Start-Copilot.ps1 compares it to
+// `git rev-parse HEAD` and restarts the daemon when the checkout moved on
+const BUILD = (() => {
+  try { return execSync('git rev-parse HEAD', { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() }
+  catch { return 'unknown' }
+})()
 let reindexRunning = false
 let _lensCache: { at: number; data: any } | null = null
 
@@ -114,7 +121,7 @@ const server = createServer(async (req: any, res: any) => {
         ollamaStatus().catch((e) => ({ error: String(e) })),
         Promise.resolve((db.prepare('SELECT COUNT(*) n FROM pending_approvals WHERE resolved_at IS NULL').get() as any).n),
       ])
-      return json(res, 200, { uptime_s: Math.round((Date.now() - startedAt) / 1000), airgap: config.airgap, ollama, pending_approvals: approvals, index: indexStats() })
+      return json(res, 200, { uptime_s: Math.round((Date.now() - startedAt) / 1000), airgap: config.airgap, build: BUILD, ollama, pending_approvals: approvals, index: indexStats() })
     }
 
     if (req.method === 'GET' && p === '/tools') {
