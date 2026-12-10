@@ -40,7 +40,10 @@ export function journalAppend(
   const entry: JournalEntry = {
     id: entryId(author),
     ts: new Date().toISOString(),
-    author, kind, summary,
+    author, kind,
+    // collapse whitespace + literal \n escapes — summaries render in HTML
+    // feeds and a stray escape shows up as garbage text
+    summary: summary.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim(),
     refs: opts.refs || [],
     supersedes: opts.supersedes ?? null,
   }

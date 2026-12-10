@@ -369,7 +369,11 @@ const server = createServer(async (req: any, res: any) => {
       const b = await body(req)
       const row = db.prepare('SELECT * FROM pending_approvals WHERE id=?').get(id) as any
       if (!row) return json(res, 404, { error: 'approval not found' })
-      if (row.resolved_at) return json(res, 409, { error: 'already resolved' })
+      // claim atomically BEFORE executing: slow tools (ops.sync ~20s) leave
+      // resolved_at NULL during execution, so a naive check lets concurrent
+      // resolves all pass and each writes a duplicate journal event
+      const claim = db.prepare(`UPDATE pending_approvals SET resolved_at=datetime('now'), decision='resolving' WHERE id=? AND resolved_at IS NULL`).run(id)
+      if (!claim.changes) return json(res, 409, { error: 'already resolved' })
       const decision = b.decision === 'approve' ? 'approve' : 'reject'
       let result: any = null
       let status = decision
