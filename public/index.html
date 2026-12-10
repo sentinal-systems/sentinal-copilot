@@ -618,8 +618,8 @@ async function loadProactive() {
       `<div class="hit" style="margin:3px 0"><span class="muted">${(x.ts||'').slice(5,16)}</span> ${esc(String(x.content).replace(/^\[system\] /,''))}</div>`).join('')
       : '<span class="muted">no proactive observations yet</span>'
     // shared work journal — harry/devin/copilot entries (sentinal-ops/journal)
-    const j = await fetch('/ops/journal?limit=8').then(j)
-    const je = j.entries || []
+    const jr = await fetch('/ops/journal?limit=8').then(j)
+    const je = jr.entries || []
     $('journalFeed').innerHTML = je.length ? je.map(x =>
       `<div class="hit" style="margin:3px 0"><span class="tag">${x.author}/${x.kind}</span> <span class="muted">${(x.ts||'').slice(5,16)}</span> ${escapeHtml(String(x.summary).slice(0,110))}</div>`).join('')
       : '<span class="muted">no journal entries yet</span>'
