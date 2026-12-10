@@ -447,7 +447,11 @@ function tmDraw() {
     ctx.strokeStyle = bc; ctx.lineWidth = (t === tmItems[tmHover] || t === tmItems[tmSel]) ? 2.5 : 1.1
     ctx.strokeRect(r.x+0.5, r.y+0.5, r.w-1, r.h-1)
     const narrow = r.w <= 74 && r.h > 90 && r.w > 22
-    if ((r.w > 74 && r.h > 30) || narrow) {
+    // label only when it physically fits — narrow tiles rotate text along
+    // the long axis; below ~120px height or ~92px width glyphs collide
+    // with neighbours. Hover readout carries the detail instead.
+    const fits = narrow ? r.h >= 120 : r.w >= 92
+    if (((r.w > 74 && r.h > 30) || narrow) && fits) {
       ctx.fillStyle = '#e8eef7'
       const label = t.label.length > 16 ? t.label.slice(0,15)+'…' : t.label
       const meta = isEnt ? (t._atlasMode ? `${fmtB(t.atlas_bytes)} · ${fmtK(t.atlas)} atlas files` : `${fmtK(t.count)} idx · ${fmtK(t.atlas)} atlas`) : `${fmtK(t.count)} files${t.bytes? ' · '+fmtB(t.bytes):''}`
@@ -612,14 +616,17 @@ async function loadProactive() {
     const msgs = (m.messages || []).slice(-8)
     $('proactiveFeed').innerHTML = msgs.length ? msgs.map(x =>
       `<div class="hit" style="margin:3px 0"><span class="muted">${(x.ts||'').slice(5,16)}</span> ${esc(String(x.content).replace(/^\[system\] /,''))}</div>`).join('')
-      : '<span class="muted">no observations yet</span>'
+      : '<span class="muted">no proactive observations yet</span>'
     // shared work journal — harry/devin/copilot entries (sentinal-ops/journal)
     const j = await fetch('/ops/journal?limit=8').then(j)
     const je = j.entries || []
     $('journalFeed').innerHTML = je.length ? je.map(x =>
       `<div class="hit" style="margin:3px 0"><span class="tag">${x.author}/${x.kind}</span> <span class="muted">${(x.ts||'').slice(5,16)}</span> ${escapeHtml(String(x.summary).slice(0,110))}</div>`).join('')
-      : '<span class="muted">journal empty</span>'
-  } catch(e) { /* proactive optional */ }
+      : '<span class="muted">no journal entries yet</span>'
+  } catch(e) {
+    $('proactiveFeed').innerHTML = '<span class="muted">proactive feed unavailable</span>'
+    $('journalFeed').innerHTML = '<span class="muted">journal unavailable</span>'
+  }
 }
 
 async function loadOpsEntities() {
@@ -635,10 +642,19 @@ async function loadOpsEntities() {
     return `<div class="hit" style="cursor:pointer" onclick="opsPick('${e.id}')"><span class="p">${e.id}</span> <span class="tag">${e.state||'?'} · ${e.lane||'?'} · ${e.registry_file||'?'} · idx ${e.indexed_files.toLocaleString()} / atlas ${e.atlas_files??'—'} · <span style="color:${dc}">${d==null?'—':d+'%'}</span></span><br><span class="muted">${e.path}</span></div>`
   }).join('') || '<span class="muted">no entities</span>'
 }
+const AUDIT_COLOR = {
+  final: 'var(--ok)', executed: 'var(--acc)', pending_approval: 'var(--warn)',
+  blocked: 'var(--bad)', blocked_t2: 'var(--bad)', unknown_tool: 'var(--bad)',
+  bad_json: 'var(--bad)', degenerate_final: 'var(--warn)', loop_guard: 'var(--warn)',
+  llm_error: 'var(--bad)', error: 'var(--bad)',
+}
 async function loadAudit() {
   const r = await fetch('/audit?limit=12').then(j)
-  $('audit').textContent = (r.audit||[]).map(a =>
-    `${a.ts} ${a.status} ${a.tool_name||''} ${a.safety_tier||''} ${a.latency_ms!=null?a.latency_ms+'ms':''}`).join('\n')
+  $('audit').innerHTML = (r.audit||[]).map(a => {
+    const c = AUDIT_COLOR[a.status] || 'var(--dim)'
+    const tier = a.safety_tier ? ` <span style="color:${a.safety_tier==='T0'?'var(--dim)':a.safety_tier==='T1'?'var(--warn)':'var(--bad)'}">${a.safety_tier}</span>` : ''
+    return `<span class="muted">${escapeHtml(a.ts||'')}</span> <b style="color:${c}">${escapeHtml(a.status||'')}</b>${tier} ${escapeHtml(a.tool_name||'')} <span class="muted">${a.latency_ms!=null?a.latency_ms+'ms':''}</span>`
+  }).join('\n')
 }
 $('airgapBtn').onclick = async () => {
   const s = await fetch('/status').then(j)
