@@ -232,7 +232,26 @@ export async function opsDigest(args: { entity?: string; findings_only?: boolean
     const raw = await readFile(resolve(ROOT, '..', 'sentinal-ops', 'status', 'status.json'), 'utf8')
     _digestCache = { at: Date.now(), data: JSON.parse(raw.replace(/^﻿/, '')) }
   }
-  const d = _digestCache.data
+  // merge retroactive doctrine-debt audit (sentinal-ops status/doctrine-audit.json)
+  // into the digest: debt = violation, partial = note. shallow copy so the
+  // cached object is never mutated (no double-append within cache window).
+  let d = { ..._digestCache.data, findings: [...(_digestCache.data.findings || [])] }
+  try {
+    const { readFileSync } = await import('node:fs')
+    const { ROOT } = await import('./db.ts')
+    const auditRaw = readFileSync(resolve(ROOT, '..', 'sentinal-ops', 'status', 'doctrine-audit.json'), 'utf8')
+    const audit = JSON.parse(auditRaw.charCodeAt(0) === 0xFEFF ? auditRaw.slice(1) : auditRaw)
+    const debtFindings = (audit.findings || []).filter((f) => f.verdict === 'debt' || f.verdict === 'partial')
+      .map((f) => ({
+        entity: f.impl,
+        rule: 'doctrine-debt:' + f.rule,
+        level: f.verdict === 'debt' ? 'violation' : 'note',
+        msg: f.detail + ' [' + f.groups_met + '/' + f.groups_total + ' evidence groups]',
+      }))
+    d.findings = [...d.findings, ...debtFindings]
+    d.violations = (d.violations || 0) + debtFindings.filter((x) => x.level === 'violation').length
+    d.notes = (d.notes || 0) + debtFindings.filter((x) => x.level === 'note').length
+  } catch { /* audit optional */ }
   if (args.entity) {
     const f = (d.findings || []).filter((x: any) => x.entity === args.entity)
     return { generated_utc: d.generated_utc, entity: args.entity, findings: f }
