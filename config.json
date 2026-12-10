@@ -24,6 +24,7 @@
     "C:\\Users\\htsou\\Desktop"
   ],
   "airgap": false,
+  "node_role": "primary",
   "ollama_host": "http://localhost:11434",
   "github": {
     "orgs": [

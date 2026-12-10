@@ -35,6 +35,13 @@ import('./embedder.ts').then(async ({ startEmbedder }) => {
 }).catch(() => { /* embedder optional */ })
 startProactive()
 
+// hydrate mirror findings on boot (secondary nodes get the primary's
+// proactive state; harmless no-op on the primary — same data)
+import('./mirror.ts').then((m) => {
+  const r = m.hydrateFindings()
+  if (r.imported || r.resolved) console.log(`[mirror] hydrated ${r.imported} findings, resolved ${r.resolved}`)
+}).catch(() => { /* mirror optional */ })
+
 const startedAt = Date.now()
 // build stamp: HEAD sha at daemon start — Start-Copilot.ps1 compares it to
 // `git rev-parse HEAD` and restarts the daemon when the checkout moved on
@@ -307,6 +314,13 @@ const server = createServer(async (req: any, res: any) => {
     if (req.method === 'POST' && p === '/ops/proactive/run') {
       const { proactiveRun } = await import('./proactive.ts')
       return json(res, 200, await proactiveRun())
+    }
+
+    // secondary nodes: pull mirror/findings.json from the local
+    // sentinal-ops checkout into copilot.db (run after `git pull`)
+    if (req.method === 'POST' && p === '/mirror/hydrate') {
+      const { hydrateFindings } = await import('./mirror.ts')
+      return json(res, 200, hydrateFindings())
     }
 
     // --- POST endpoints ---

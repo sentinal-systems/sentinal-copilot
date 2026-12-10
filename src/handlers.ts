@@ -257,6 +257,19 @@ export async function opsDigest(args: { entity?: string; findings_only?: boolean
   return out
 }
 
+// --- builtin:opsSync (T1) — publish pending ops/atlas/journal/mirror
+// state: ops-sync.ps1 -NoScan (commit last scan's output + republish
+// dist-ops-web + push). Approval-gated like estate.move_file.
+export async function opsSync() {
+  const { ROOT } = await import('./db.ts')
+  const script = resolve(ROOT, '..', 'sentinal-ops', 'tools', 'ops-sync.ps1')
+  const { stdout, stderr } = await execFileP(
+    'powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-NoScan'],
+    { timeout: 300000, maxBuffer: 8 * 1024 * 1024 })
+  const out = `${stdout || ''}${stderr || ''}`.trim()
+  return { ok: true, output: out.slice(-3000) }
+}
+
 // Probe for symlinked dirs atlas counts but the index skips (Flutter
 // .plugin_symlinks etc). Depth-limited walk; only runs for index-behind
 // entities so cost stays near zero.

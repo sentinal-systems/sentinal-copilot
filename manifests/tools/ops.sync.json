@@ -1,0 +1,13 @@
+{
+  "name": "ops.sync",
+  "description": "Publish pending estate state: commit the last atlas scan's output, rebuild the ops-web bundle, and push sentinal-ops + sentinal-ops-atlas to GitHub (the VPS pulls from there). TIER 1 — queued for operator approval before executing.",
+  "safety_tier": "T1",
+  "network": false,
+  "version": "1.0.0",
+  "input_schema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "handler": "builtin:opsSync"
+}

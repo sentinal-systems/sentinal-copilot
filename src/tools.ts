@@ -38,6 +38,7 @@ const HANDLER_MAP: Record<string, (args: any) => Promise<any>> = {
   'builtin:estateDrift': handlers.estateDrift,
   'builtin:estateSemantic': handlers.estateSemantic,
   'builtin:journalRecall': handlers.journalRecall,
+  'builtin:opsSync': handlers.opsSync,
 }
 
 const ajv = new Ajv({ allErrors: true, useDefaults: true })
@@ -79,6 +80,11 @@ export function isAirgap() {
 export function gateCheck(tool: ToolManifest): string | null {
   if (isAirgap() && (tool.network === true || tool.safety_tier !== 'T0')) {
     return `blocked: airgap mode (tier ${tool.safety_tier}${tool.network ? ', network' : ''})`
+  }
+  // secondary nodes hydrate from the mirror but never own the primary
+  // disk — T1/T2 stay locked to the workstation that holds the estate
+  if ((config as any).node_role === 'secondary' && tool.safety_tier !== 'T0') {
+    return `blocked: secondary node (tier ${tool.safety_tier} locked to primary)`
   }
   return null
 }

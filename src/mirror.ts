@@ -67,6 +67,48 @@ export function exportFindings(): { changed: boolean; count: number } {
   return { changed: true, count: findings.length }
 }
 
+// --- hydrate (secondary nodes) ---
+// Pull-side counterpart: read mirror/findings.json from the local
+// sentinal-ops checkout (fresh after `git pull`) into copilot.db so
+// /ops/proactive and memory.recall see the PRIMARY's findings. Rows are
+// stamped detail.source='mirror'; mirror rows absent from the latest
+// snapshot resolve, so the feed tracks upstream truth.
+export function hydrateFindings(): { imported: number; resolved: number } {
+  if (!existsSync(STATE_FILE)) return { imported: 0, resolved: 0 }
+  let payload: any
+  try { payload = JSON.parse(readFileSync(STATE_FILE, 'utf8')) } catch { return { imported: 0, resolved: 0 } }
+  const findings = Array.isArray(payload.findings) ? payload.findings : []
+  const now = Date.now()
+  const sel = db.prepare('SELECT id FROM proactive_findings WHERE kind=? AND signature=?')
+  const upd = db.prepare('UPDATE proactive_findings SET summary=?, last_seen=?, seen_count=?, resolved=0 WHERE id=?')
+  const ins = db.prepare('INSERT INTO proactive_findings(kind,signature,summary,detail_json,first_seen,last_seen,seen_count,resolved) VALUES(?,?,?,?,?,?,?,0)')
+  const live = new Set<string>()
+  let imported = 0
+  for (const f of findings) {
+    if (!f || !f.kind || !f.signature) continue
+    live.add(`${f.kind}|${f.signature}`)
+    const row = sel.get(f.kind, f.signature) as any
+    if (row) {
+      upd.run(String(f.summary || ''), Number(f.last_seen) || now, Number(f.seen_count) || 1, row.id)
+    } else {
+      ins.run(f.kind, f.signature, String(f.summary || ''), JSON.stringify({ source: 'mirror' }),
+        Number(f.first_seen) || now, Number(f.last_seen) || now, Number(f.seen_count) || 1)
+    }
+    imported++
+  }
+  const stale = db.prepare(
+    `SELECT id, kind, signature FROM proactive_findings
+     WHERE resolved=0 AND detail_json LIKE '%"source":"mirror"%'`).all() as any[]
+  let resolved = 0
+  for (const s of stale) {
+    if (!live.has(`${s.kind}|${s.signature}`)) {
+      db.prepare('UPDATE proactive_findings SET resolved=1 WHERE id=?').run(s.id)
+      resolved++
+    }
+  }
+  return { imported, resolved }
+}
+
 export interface MirrorResult {
   exported: boolean
   committed: boolean
@@ -76,7 +118,9 @@ export interface MirrorResult {
 
 export async function publishMirror(): Promise<MirrorResult> {
   const out: MirrorResult = { exported: false, committed: false, pushed: false }
-  if ((config as any).mirror_publish === false) return { ...out, error: 'mirror_publish disabled' }
+  if ((config as any).mirror_publish === false || (config as any).node_role === 'secondary') {
+    return { ...out, error: 'mirror publish disabled on this node' }
+  }
   if (!existsSync(resolve(OPS_DIR, '.git'))) return { ...out, error: 'no sentinal-ops checkout' }
 
   const ex = exportFindings()
@@ -85,9 +129,10 @@ export async function publishMirror(): Promise<MirrorResult> {
   // stage only mirror + journal — proposals inbox and other dirty state
   // belong to their own commit flows
   await git(['add', '--', 'mirror/', 'journal/'])
-  const staged = await git(['diff', '--cached', '--quiet'])
-  const hasChanges = staged.code === 1 // exit 1 = diffs exist; >1 = git error
-  if (staged.code > 1) return { ...out, error: `git diff: ${staged.out.slice(0, 200)}` }
+  const staged = await git(['diff', '--cached', '--name-only'])
+  if (staged.code !== 0) return { ...out, error: `git diff: ${staged.out.slice(0, 200)}` }
+  const changedFiles = staged.out.split('\n').map((s) => s.trim()).filter(Boolean)
+  const hasChanges = changedFiles.length > 0
 
   // unpushed commits ahead of upstream? retry the push even without new changes
   let ahead = 0
@@ -109,5 +154,7 @@ export async function publishMirror(): Promise<MirrorResult> {
   const push = await git(['push'])
   if (push.code !== 0) return { ...out, error: `git push: ${push.out.slice(0, 200)}` }
   out.pushed = true
+  // NOTE: dist-ops-web republish is ops-sync.ps1's job (scheduled) —
+  // single writer for the bundle avoids dist commit races.
   return out
 }

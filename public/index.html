@@ -53,6 +53,7 @@
   <span class="chip" id="health">…</span>
   <span class="chip" id="airgapChip">airgap: …</span>
   <button id="airgapBtn" class="danger">AIR-GAP</button>
+  <button id="syncBtn" title="Commit last scan + republish ops bundle + push (approval required)">SYNC OPS</button>
   <span class="muted" id="modelInfo"></span>
 </header>
 <main>
@@ -655,6 +656,20 @@ async function loadAudit() {
     const tier = a.safety_tier ? ` <span style="color:${a.safety_tier==='T0'?'var(--dim)':a.safety_tier==='T1'?'var(--warn)':'var(--bad)'}">${a.safety_tier}</span>` : ''
     return `<span class="muted">${escapeHtml(a.ts||'')}</span> <b style="color:${c}">${escapeHtml(a.status||'')}</b>${tier} ${escapeHtml(a.tool_name||'')} <span class="muted">${a.latency_ms!=null?a.latency_ms+'ms':''}</span>`
   }).join('\n')
+}
+$('syncBtn').onclick = async () => {
+  $('syncBtn').disabled = true; $('syncBtn').textContent = 'SYNCING…'
+  try {
+    const r = await fetch('/tool/ops.sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(j)
+    if (r.needs_approval) {
+      $('syncBtn').textContent = 'SYNC OPS'
+      loadApprovals() // approval card appears below — T1 gate
+    } else {
+      $('syncBtn').textContent = 'SYNC OPS'
+      alert('ops.sync: ' + (r.result?.output || JSON.stringify(r.result||r)).slice(0, 500))
+    }
+  } catch(e) { $('syncBtn').textContent = 'SYNC OPS'; alert('sync failed: ' + e) }
+  $('syncBtn').disabled = false
 }
 $('airgapBtn').onclick = async () => {
   const s = await fetch('/status').then(j)
