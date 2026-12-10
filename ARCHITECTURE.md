@@ -1,4 +1,4 @@
-# Sentinal Copilot — Foundation Architecture
+# Sentinal Copilot — Architecture
 
 In-house operator copilot for the Sentinal estate. Natural-language
 tasking and synthesis over existing deterministic tools, running entirely
@@ -36,7 +36,8 @@ the project brief.
 L4  Surfaces   public/index.html HUD (served by daemon) · future sentinal-shell
 L3  Core       src/dispatch.ts — route → validate → gate → execute → answer
 L2  Memory     data/copilot.db — audit_log, pending_approvals, estate_files+FTS5,
-               conversations/messages
+               conversations/messages, proactive_findings, journal_entries
+               +journal_fts+journal_embeddings, auto_staged, estate_embeddings
 L1  Tool bus   manifests/tools/*.json + src/tools.ts (Ajv) + src/handlers.ts
 L0  Inference  src/ollama.ts — router/worker/embed roles from config.json
 L-1 Index      src/indexer.ts — estate file catalog (mtime-incremental, FTS5)
@@ -52,18 +53,35 @@ L-1 Index      src/indexer.ts — estate file catalog (mtime-incremental, FTS5)
   SQLite schema per brief.
 - **M2** — single-page HUD: VRAM bar (live `/api/ps`), air-gap kill
   switch, estate search, dispatch box, approvals queue, audit feed.
+- **M3 (shipped)** — the conversation layer: session memory
+  (`messages` replayed to router), approval-resolution writeback,
+  entity-aware context injection, latency split (3B routes, 7B writes
+  prose via `answer_model`), Sentinal Systems identity.
+- **M3.5 (shipped)** — initiative loop: proposal auto-generation into
+  sentinal-ops inbox, local-dir auto-propagation, proposal ignore list,
+  hygiene auto-staging (approvals, never auto-executes), proactive
+  findings that speak into a standing `proactive` conversation,
+  Task Scheduler persistence (`proactive_once.ts`), scheduled reindex.
+- **M4 (shipped)** — shared cognition: `sentinal-ops/journal/` append-only
+  JSONL (per-author monthly streams, contract `journal/SCHEMA.md`),
+  `journal_entries` ingest + FTS5 + embeddings, `memory.recall` tool
+  (RRF fusion, supersede filter, recency decay), HUD Work journal panel,
+  doctrine enforcement via sentinal-ops `Invoke-DoctrineCheck`.
 
-## Explicit non-goals (foundation)
+## Explicit non-goals
 
-Open WebUI, n8n, LangChain, Qdrant/LanceDB, voice/Whisper, multi-node
-LAN routing, wiring unbuilt placeholders (sentinal-shell, patch-bay,
+Open WebUI, n8n, LangChain, Qdrant/LanceDB, multi-node LAN routing,
+wiring unbuilt placeholders (sentinal-shell, patch-bay,
 Sovereign Monitoring), open-ended agent loops beyond 3 hops.
+*(Voice/STT shipped post-brief via `src/stt.ts` + HUD mic — Whisper
+running local; it was a non-goal that earned its way in.)*
 
 ## Extension seams
 
 - New tool = manifest JSON + handler function. No core changes.
 - New model = `config.json` role entry; provider interface is tiny.
-- Vector memory later = new module behind same API; FTS5 covers now.
+- Vector memory: shipped for journal recall (RRF); file-side ANN still
+  deferred — see "Deferred: ANN index" below.
 - Event triggers (ops digest → dispatch) = any HTTP client can POST.
 - Multi-node = `OLLAMA_HOST` already env-overridable.
 
@@ -74,9 +92,13 @@ Sovereign Monitoring), open-ended agent loops beyond 3 hops.
 | `estate_files` + FTS5 | Existence — path/size/mtime/tokens | "what exists / contains word X" | misses synonyms, semantics |
 | sentinal-ops/atlas registry | Ownership — entity/state/lane | "what is this, what status" | misses anything unregistered |
 | `estate_embeddings` (nomic-embed-text, q8) | Meaning — 768-d semantic position | "what file is *about* X" | fuzzy, never proves existence |
+| `journal_entries` + `journal_fts` + `journal_embeddings` | Work history — decisions/handoffs/events by harry/devin/copilot | "what did we decide / who approved X" | only as good as what authors wrote |
 
 Dispatch should reach for FTS (exact) and embeddings (fuzzy) together;
-each layer's blind spot is covered by another's strength.
+each layer's blind spot is covered by another's strength. Journal recall
+(`memory.recall`) fuses vector + bm25 via reciprocal rank fusion with
+supersede filtering and bounded recency decay — the same pattern the
+file index uses, applied to the shared cognition layer.
 
 ## Deferred: ANN index for semantic search
 
