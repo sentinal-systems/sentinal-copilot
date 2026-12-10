@@ -6,7 +6,7 @@ import { config, db } from './db.ts'
 import { routerChat, workerChat } from './ollama.ts'
 import { toolManifestForPrompt, getTool, gateCheck, executeTool, tools } from './tools.ts'
 import { loadEntityPaths } from './indexer.ts'
-import { journalContext } from './journal.ts'
+import { journalContext, doctrineContext } from './journal.ts'
 
 const MAX_HOPS: number = config.limits.max_hops
 const TASK_HOPS: number = (config.limits as any).task_hops || 8
@@ -217,7 +217,7 @@ export async function dispatch(prompt: string, opts: { session?: string; confirm
   const history = loadHistory(session)
   // estate cards are prompt-scoped; the shared work journal tail is always
   // relevant — it's the cross-author cognition layer (harry/devin/copilot)
-  const ctx = [await estateContext(prompt), journalContext()].filter(Boolean).join('\n\n')
+  const ctx = [await estateContext(prompt), doctrineContext(), journalContext()].filter(Boolean).join('\n\n')
   ensureConversation(session, prompt.slice(0, 80))
   saveMessage(session, 'user', prompt.slice(0, MAX_PROMPT))
   const messages: { role: string; content: string }[] = [

@@ -185,6 +185,24 @@ export function journalContext(limit = 12): string {
     `- ${r.ts.slice(0, 16)} ${r.author}/${r.kind}: ${String(r.summary).slice(0, 160)}`).join('\n')
 }
 
+
+// --- doctrine lessons: active rules inject into every dispatch context ---
+// Lessons captured in sentinal-ops/doctrine/lessons.jsonl (append-only).
+// Active/candidate states are estate law-in-force; agents see them BEFORE
+// writing code, not after violating them. Pre-flight, not post-mortem.
+
+export function doctrineContext(): string {
+  const file = resolve(JOURNAL_DIR, '..', 'doctrine', 'lessons.jsonl')
+  let lines: string[] = []
+  try { lines = readFileSync(file, 'utf8').split('\n').filter(Boolean) } catch { return '' }
+  const active = lines.map(l => { try { return JSON.parse(l) } catch { return null } })
+    .filter((e: any) => e && (e.state === 'active' || e.state === 'candidate'))
+  if (!active.length) return ''
+  return '[estate doctrine lessons — laws in force, comply or violate knowingly]\n' +
+    active.map((e: any) => '- [' + e.state + '] ' + e.rule + ' (shape: ' + e.shape +
+      (e.promotes ? ', doctrine §' + e.promotes : '') + ')').join('\n')
+}
+
 // --- recall: RRF fusion across BOTH memory stores ---
 // The shared journal (decisions/handoffs/events) AND chat messages
 // (what was actually said). Chat hits are keyed 'msg:<id>' so the two
