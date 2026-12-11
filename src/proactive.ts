@@ -36,6 +36,21 @@ async function collect(): Promise<Finding[]> {
   const out: Finding[] = []
   const now = Date.now()
 
+  // 0. dependency honesty — ollama is the embedding/router backend; when it is
+  // absent the system degrades silently (recall loses its vector channel, dispatch
+  // falls back). s9.6: instruments must say when their own dependencies are missing.
+  try {
+    const r = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(2500) })
+    if (!r.ok) throw new Error('http ' + r.status)
+  } catch {
+    out.push({
+      kind: 'ollama-down',
+      signature: 'ollama:unreachable',
+      summary: 'ollama unreachable — recall degraded to FTS-only, dispatch/embeddings impaired. start the service or accept degraded cognition',
+      detail: { host: 'http://127.0.0.1:11434' },
+    })
+  }
+
   // 1. estate drift — non-match verdicts are the interesting ones
   try {
     const d: any = await estateDrift({ limit: 122 })
