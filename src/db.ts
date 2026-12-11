@@ -14,6 +14,22 @@ mkdirSync(resolve(root, 'data'), { recursive: true })
 export const config = JSON.parse(readFileSync(resolve(root, 'config.json'), 'utf8'))
 export const estateRoots = JSON.parse(readFileSync(resolve(root, 'config', 'estate.roots.json'), 'utf8'))
 
+// canonical roots are owned by sentinal-ops (registry/roots.json, machine-readable
+// form of STORAGE-STANDARD.md §1). ingest-don't-couple: merge project_roots into
+// the local config, deduped by normalized path. local config stays the fallback
+// if ops is unavailable.
+try {
+  const opsRootsRaw = readFileSync(resolve(root, '..', 'sentinal-ops', 'registry', 'roots.json'), 'utf8')
+  const opsRoots = JSON.parse(opsRootsRaw.charCodeAt(0) === 0xFEFF ? opsRootsRaw.slice(1) : opsRootsRaw)
+  const norm = (p: string) => resolve(p).toLowerCase()
+  const have = new Set((estateRoots.roots || []).map((r: any) => norm(r.path)))
+  for (const pr of opsRoots.project_roots || []) {
+    if (!have.has(norm(pr.path))) {
+      estateRoots.roots.push({ alias: 'estate://ops-' + pr.path.slice(0, 1).toLowerCase(), path: pr.path })
+    }
+  }
+} catch { /* ops registry optional — local config only */ }
+
 const db = new DatabaseSync(resolve(root, 'data', 'copilot.db'))
 db.exec('PRAGMA journal_mode = WAL')
 db.exec('PRAGMA busy_timeout = 10000')
