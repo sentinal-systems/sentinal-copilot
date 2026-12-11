@@ -39,16 +39,24 @@ async function collect(): Promise<Finding[]> {
   // 0. dependency honesty — ollama is the embedding/router backend; when it is
   // absent the system degrades silently (recall loses its vector channel, dispatch
   // falls back). s9.6: instruments must say when their own dependencies are missing.
-  try {
-    const r = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(2500) })
-    if (!r.ok) throw new Error('http ' + r.status)
-  } catch {
-    out.push({
-      kind: 'ollama-down',
-      signature: 'ollama:unreachable',
-      summary: 'ollama unreachable — recall degraded to FTS-only, dispatch/embeddings impaired. start the service or accept degraded cognition',
-      detail: { host: 'http://127.0.0.1:11434' },
-    })
+  // TWO probes before crying wolf: a 2.5s probe starved by a Unity build is not
+  // a dead service — single-sample instruments lie (maturity-gate lesson).
+  const ollamaProbe = async () => {
+    try {
+      const r = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(5000) })
+      return r.ok
+    } catch { return false }
+  }
+  if (!(await ollamaProbe())) {
+    await new Promise((r) => setTimeout(r, 1500))
+    if (!(await ollamaProbe())) {
+      out.push({
+        kind: 'ollama-down',
+        signature: 'ollama:unreachable',
+        summary: 'ollama unreachable — recall degraded to FTS-only, dispatch/embeddings impaired. start the service or accept degraded cognition',
+        detail: { host: 'http://127.0.0.1:11434', probes: 2 },
+      })
+    }
   }
 
   // 1. estate drift — non-match verdicts are the interesting ones
@@ -185,7 +193,7 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
       if (!r.changes) { ins.run(f.kind, sigHash, f.summary, JSON.stringify(f.detail || null), now, now, 1); newFindings.push(f) }
     }
     // resolve open findings of these kinds whose signature no longer appears
-    for (const kind of ['estate-drift', 'github-gaps', 'ops-digest']) {
+    for (const kind of ['estate-drift', 'github-gaps', 'ops-digest', 'ollama-down']) {
       const open = db.prepare(`SELECT signature FROM proactive_findings WHERE kind=? AND resolved=0`).all(kind) as any[]
       for (const o of open) {
         const stillThere = findings.some((f) => f.kind === kind && createHash('sha1').update(f.signature).digest('hex').slice(0, 16) === o.signature)
