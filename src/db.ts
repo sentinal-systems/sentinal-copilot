@@ -14,12 +14,12 @@ mkdirSync(resolve(root, 'data'), { recursive: true })
 export const config = JSON.parse(readFileSync(resolve(root, 'config.json'), 'utf8'))
 export const estateRoots = JSON.parse(readFileSync(resolve(root, 'config', 'estate.roots.json'), 'utf8'))
 
-// canonical roots are owned by sentinal-ops (registry/roots.json, machine-readable
+// canonical roots are owned by sentinal-ops (config/roots.json, machine-readable
 // form of STORAGE-STANDARD.md §1). ingest-don't-couple: merge project_roots into
 // the local config, deduped by normalized path. local config stays the fallback
 // if ops is unavailable.
 try {
-  const opsRootsRaw = readFileSync(resolve(root, '..', 'sentinal-ops', 'registry', 'roots.json'), 'utf8')
+  const opsRootsRaw = readFileSync(resolve(root, '..', 'sentinal-ops', 'config', 'roots.json'), 'utf8')
   const opsRoots = JSON.parse(opsRootsRaw.charCodeAt(0) === 0xFEFF ? opsRootsRaw.slice(1) : opsRootsRaw)
   const norm = (p: string) => resolve(p).toLowerCase()
   const have = new Set((estateRoots.roots || []).map((r: any) => norm(r.path)))
