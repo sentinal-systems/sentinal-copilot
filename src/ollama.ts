@@ -57,6 +57,33 @@ export async function ollamaStatus() {
   }
 }
 
+// Boot warmup: load router/worker/embed into VRAM so the first dispatch
+// isn't a cold multi-GB load. keep_alive-only generate requests load the
+// model without generating tokens. Sequential — VRAM is tight (~7GB of
+// roles on an 8GB card). Fire-and-forget; failure just means cold start.
+export async function warmModels() {
+  const names = [ROUTER, WORKER, config.models.embed].filter((n): n is string => !!n)
+  for (const name of names) {
+    try {
+      const t0 = Date.now()
+      // embed-only models reject /api/generate — warm them via /api/embed
+      const isEmbed = name === config.models.embed
+      const res = await fetch(`${BASE}${isEmbed ? '/api/embed' : '/api/generate'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(isEmbed
+          ? { model: name, input: ['warmup'], keep_alive: config.keep_alive || '30m' }
+          : { model: name, keep_alive: config.keep_alive || '30m', stream: false }),
+        signal: AbortSignal.timeout(180000),
+      })
+      await res.arrayBuffer().catch(() => {})
+      console.log(`[ollama:warm] ${name} ${res.ok ? 'resident' : 'http ' + res.status} in ${Date.now() - t0}ms`)
+    } catch (e) {
+      console.log(`[ollama:warm] ${name} failed: ${String(e).slice(0, 120)}`)
+    }
+  }
+}
+
 export async function modelAvailable(name: string): Promise<boolean> {
   try {
     const tags = await fetch(`${BASE}/api/tags`).then((r) => r.json())

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { db, config } from './db.ts'
 import { loadManifests, tools, getTool, executeTool, setAirgap, restoreAirgap } from './tools.ts'
 import { dispatch } from './dispatch.ts'
-import { ollamaStatus } from './ollama.ts'
+import { ollamaStatus, warmModels } from './ollama.ts'
 import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath, childrenUnderPath } from './indexer.ts'
 import { driftVerdict } from './drift.ts'
 import { startEmbedder, embedderStatus, semanticSearch } from './embedder.ts'
@@ -35,6 +35,9 @@ import('./embedder.ts').then(async ({ startEmbedder }) => {
   if (await modelAvailable(config.models.embed || 'nomic-embed-text')) startEmbedder()
 }).catch(() => { /* embedder optional */ })
 startProactive()
+// warm role models into VRAM at boot — fire-and-forget, keep_alive lets
+// them decay after the idle window rather than starting fully cold
+void warmModels().catch(() => {})
 
 // hydrate mirror findings on boot (secondary nodes get the primary's
 // proactive state; harmless no-op on the primary — same data)

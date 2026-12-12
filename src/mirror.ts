@@ -158,9 +158,27 @@ export async function publishMirror(): Promise<MirrorResult> {
   }
   if (!hasChanges && ahead === 0) return out
 
-  // rebase-safe: upstream may have moved (phone journal append, manual edit)
-  const pull = await git(['pull', '--rebase', '--autostash'])
-  if (pull.code !== 0) return { ...out, error: `git pull --rebase: ${pull.out.slice(0, 200)}` }
+  // rebase-safe push across BOTH writers: `git pull --rebase` only
+  // integrates origin (github), but origin's pushurls also hit the VPS —
+  // whose cron commits independently. Fetch vps and rebase onto its tip
+  // too, or the dual push gets non-fast-forward rejected (seen live).
+  const syncRemotes = async (): Promise<string | null> => {
+    const pull = await git(['pull', '--rebase', '--autostash'])
+    if (pull.code !== 0) return `git pull --rebase: ${pull.out.slice(0, 200)}`
+    await git(['fetch', 'vps'])
+    const behind = await git(['rev-list', '--count', 'HEAD..vps/main'])
+    if (behind.code === 0 && (parseInt(behind.out.trim(), 10) || 0) > 0) {
+      const rb = await git(['rebase', '--autostash', 'vps/main'])
+      if (rb.code !== 0) {
+        await git(['rebase', '--abort']).catch(() => {})
+        return `git rebase vps/main: ${rb.out.slice(0, 200)}`
+      }
+    }
+    return null
+  }
+
+  const syncErr = await syncRemotes()
+  if (syncErr) return { ...out, error: syncErr }
   const push = await git(['push'])
   if (push.code !== 0) return { ...out, error: `git push: ${push.out.slice(0, 200)}` }
   out.pushed = true
@@ -178,7 +196,8 @@ export async function publishMirror(): Promise<MirrorResult> {
       const d2 = await git(['diff', '--cached', '--name-only'])
       if (d2.out.trim()) {
         await git(['commit', '-m', 'ops-web: republish mirror bundle (findings + journal + usage)'])
-        await git(['pull', '--rebase', '--autostash'])
+        const err2 = await syncRemotes()
+        if (err2) return { ...out, pushed: out.pushed, error: err2 }
         await git(['push'])
       }
     }
