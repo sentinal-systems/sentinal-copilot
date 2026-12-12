@@ -110,11 +110,12 @@
       <span style="color:#b48cff">■</span> pipeline
       <span style="color:#8b98a9">■</span> r&amp;d/spike
       <span style="color:#4a5568">■</span> archived
-      &nbsp;·&nbsp; border (verdict):
+      &nbsp;·&nbsp; border:
       <span style="color:#3d9970">■</span> match
       <span style="color:#d8a13c">■</span> index ahead
       <span style="color:#d84f5f">■</span> flagged drift
-      <span style="color:#5a6478">■</span> scope-diff / no atlas
+      <span style="color:#6e3a44">■</span> scope-diff (dim = expected)
+      <span style="color:#5a6478">■</span> no atlas row
       &nbsp;·&nbsp; ops fill:
       <span style="color:#59d0c0">■</span> product
       <span style="color:#b48cff">■</span> pipeline
@@ -321,19 +322,31 @@ let tmItems = [], tmHover = -1, tmSel = -1, tmStack = [], tmMode = 'index' // in
 const MOIRE_STATE_COLOR = { released:'#5ef0a0', product:'#6db6ff', pipeline:'#b48cff', 'r-d':'#8b98a9', spike:'#8b98a9', archived:'#4a5568' }
 const LANE_COLOR = { product:'#59d0c0', pipeline:'#b48cff', 'r-d':'#6f9fff', infra:'#f0a35e', 'private-rd':'#e0708a', archived:'#4a5568' }
 const TM_DEFAULT = 'atlas treemap — click to descend · fill = state · border = drift verdict · hover for detail'
-// verdict → border color. scope-diff is EXPECTED divergence (index skips
-// regenerable dirs atlas counts) — shown dim, never flagged red.
+// Border = drift direction (red behind / amber ahead / green match),
+// brightness = verdict severity. scope-diff dims but NEVER hides the
+// magnitude — a -39% expected divergence still reads as divergence.
 const TM_VERDICT_COLOR = {
   'match': '#3d9970',
-  'scope-diff': '#5a6478',
-  'atlas-stale': '#d8a13c', 'atlas-undercount': '#d8a13c',
-  'index-stale': '#d84f5f', 'index-missing-files': '#d84f5f',
-  'atlas-overcount': '#d84f5f', 'no-atlas-data': '#5a6478',
+  'scope-diff': null,           // resolved per-direction below
+  'no-atlas-data': '#5a6478',
+}
+const TM_FLAGGED_BEHIND = '#d84f5f', TM_FLAGGED_AHEAD = '#d8a13c'
+const TM_SCOPEDIFF_BEHIND = '#6e3a44', TM_SCOPEDIFF_AHEAD = '#6e5a38'
+function tmBorderColor(t) {
+  const d = t.drift
+  if (t.verdict === 'match' || (d != null && Math.abs(d) <= 3)) return '#3d9970'
+  if (t.verdict === 'no-atlas-data') return '#5a6478'
+  const behind = d != null ? d < 0 : true
+  if (t.verdict === 'scope-diff') return behind ? TM_SCOPEDIFF_BEHIND : TM_SCOPEDIFF_AHEAD
+  if (t.verdict) return behind ? TM_FLAGGED_BEHIND : TM_FLAGGED_AHEAD
+  // no verdict (older daemon / non-entity rows): raw magnitude fallback
+  if (d == null) return '#3a4a6a'
+  return Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? TM_FLAGGED_AHEAD : TM_FLAGGED_BEHIND
 }
 let tmFlagSummary = ''
 function tmDefaultText() {
   return TM_DEFAULT + (tmFlagSummary
-    ? `<br><span style="color:#d84f5f">⚑ flagged drift: ${tmFlagSummary}</span>` : '')
+    ? `<br><span style="color:#d84f5f">diverged: ${tmFlagSummary}</span>` : '')
 }
 const fmtK = (n) => n==null ? '—' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n)
 const fmtB = (n) => n==null ? '' : n>=1e9 ? (n/1e9).toFixed(1)+'GB' : n>=1e6 ? (n/1e6).toFixed(1)+'MB' : n>=1e3 ? (n/1e3).toFixed(0)+'KB' : n+'B'
@@ -377,11 +390,15 @@ async function tmLoadLevel() {
           }
         })
         .sort((a,b) => b._v - a._v)
-      // flagged-drift histogram: real divergence only — match and
-      // scope-diff are healthy/expected and never count as flags
+      // divergence histogram: EVERY non-match verdict counts — the readout
+      // must reconcile with what the treemap shows. Flagged verdicts are
+      // the alert-worthy subset; scope-diff is expected divergence.
       const vc = {}
-      tmItems.forEach(t => { if (t.verdict && t.verdict !== 'match' && t.verdict !== 'scope-diff') vc[t.verdict] = (vc[t.verdict] || 0) + 1 })
-      tmFlagSummary = Object.entries(vc).map(([k, n]) => `${n} ${k}`).join(' · ')
+      tmItems.forEach(t => { if (t.verdict && t.verdict !== 'match') vc[t.verdict] = (vc[t.verdict] || 0) + 1 })
+      const flagged = ['index-stale','index-missing-files','atlas-overcount','atlas-stale','atlas-undercount','no-atlas-data']
+        .reduce((n, k) => n + (vc[k] || 0), 0)
+      tmFlagSummary = Object.entries(vc).map(([k, n]) => `${n} ${k}`).join(' · ') +
+        (flagged ? ` — ${flagged} flagged` : ' — none flagged')
     } else {
       const cur = tmStack[tmStack.length-1]
       const r = await fetch('/estate/tree?path=' + encodeURIComponent(cur.path)).then(j)
@@ -460,14 +477,13 @@ function tmDraw() {
     const isEnt = tmStack.length === 0
     ctx.fillStyle = isEnt ? (MOIRE_STATE_COLOR[t.state] || '#8b98a9') + '2e' : '#26314acc'
     let bc = '#3a4a6a'
-    if (isEnt && t.verdict) {
-      bc = TM_VERDICT_COLOR[t.verdict] || '#d84f5f'
-    } else if (isEnt && t.drift != null) {
-      const d = t.drift
-      bc = Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? '#d8a13c' : '#d84f5f'
-    }
+    if (isEnt) bc = tmBorderColor(t)
     ctx.fillRect(r.x, r.y, r.w, r.h)
-    ctx.strokeStyle = bc; ctx.lineWidth = (t === tmItems[tmHover] || t === tmItems[tmSel]) ? 2.5 : 1.1
+    ctx.strokeStyle = bc
+    // border width encodes |drift|: -100% ≈ 3px, -10% ≈ 1.2px — magnitude
+    // stays visible even when verdict explains the direction
+    const bw = isEnt && t.drift != null ? 1 + Math.min(Math.abs(t.drift), 100) / 50 : 1.1
+    ctx.lineWidth = (t === tmItems[tmHover] || t === tmItems[tmSel]) ? Math.max(bw, 2.5) : bw
     ctx.strokeRect(r.x+0.5, r.y+0.5, r.w-1, r.h-1)
     const narrow = r.w <= 74 && r.h > 90 && r.w > 22
     // label only when it physically fits — narrow tiles rotate text along
@@ -506,7 +522,7 @@ function tmDraw() {
       ? ` · atlas <b>${fmtB(t.atlas_bytes)}</b> · <b>${(t.atlas||0).toLocaleString()}</b> files`
       : ` · ${t.state||'?'} — indexed <b>${(t.count||0).toLocaleString()}</b> vs atlas <b>${(t.atlas||0).toLocaleString()}</b>` +
       (t.drift != null ? ` · drift <b style="color:${Math.abs(t.drift)>3?'var(--bad)':'var(--ok)'}">${t.drift>0?'+':''}${t.drift}%</b>` : ' · no atlas row') +
-      (t.verdict && t.verdict !== 'match' ? ` · <b style="color:${TM_VERDICT_COLOR[t.verdict]||'var(--bad)'}">${t.verdict}</b>` + (t.verdict_why ? `<br><span style="color:#8b98a9">${escapeHtml(t.verdict_why)}</span>` : '') : '')
+      (t.verdict && t.verdict !== 'match' ? ` · <b style="color:${t.verdict==='scope-diff'?'#8b98a9':'var(--bad)'}">${t.verdict}</b>` + (t.verdict_why ? `<br><span style="color:#8b98a9">${escapeHtml(t.verdict_why)}</span>` : '') : '')
   } else {
     html += ` · <b>${(t.count||0).toLocaleString()}</b> files${t.bytes? ' · '+fmtB(t.bytes):''} — click to descend`
   }
