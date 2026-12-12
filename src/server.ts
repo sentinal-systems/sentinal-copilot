@@ -427,7 +427,20 @@ const server = createServer(async (req: any, res: any) => {
       if (reindexRunning) return json(res, 409, { error: 'reindex already running' })
       reindexRunning = true
       reindex((m) => console.log('[index]', m))
-        .then((s) => json(res, 200, { ok: true, stats: s }))
+        .then(async (s) => {
+          json(res, 200, { ok: true, stats: s })
+          // shared clock: a reindex that actually changed files publishes the
+          // mirror + ops bundle immediately — no waiting for the proactive tick.
+          // zero-change scans stay silent (the common case).
+          const delta = (s.added || 0) + (s.updated || 0) + (s.removed || 0)
+          if (delta > 0) {
+            const { publishMirror } = await import('./mirror.ts')
+            await publishMirror().catch(() => {})
+            const { opsSync } = await import('./handlers.ts')
+            await opsSync().catch(() => {})
+            console.log(`[index] delta ${delta} — mirror published + ops-sync fired`)
+          }
+        })
         .catch((e) => json(res, 500, { ok: false, error: String(e) }))
         .finally(() => { reindexRunning = false })
       return // response sent async
