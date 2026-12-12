@@ -62,13 +62,24 @@ async function collect(): Promise<Finding[]> {
   // 1. estate drift — non-match verdicts are the interesting ones
   try {
     const d: any = await estateDrift({ limit: 122 })
-    const bad = (d.rows || []).filter((r: any) => !['match', 'no-atlas-data'].includes(r.verdict))
+    // scope-diff = divergence explained by the index ignore-set (Library/
+    // node_modules/.git/build caches) — expected, not actionable. Excluded
+    // from 'bad' so explained scope differences don't cry wolf; still visible
+    // in the verdicts breakdown.
+    const bad = (d.rows || []).filter((r: any) => !['match', 'no-atlas-data', 'scope-diff'].includes(r.verdict))
     if (bad.length) {
-      const worst = bad.slice(0, 5).map((r: any) => `${r.id}(${r.drift_pct}%,${r.verdict})`).join(' ')
+      // verdict histogram first — "9 diverge" means nothing without knowing
+      // whether it's 9 missing-files or 9 explained scope-diffs
+      const hist = bad.reduce((m: any, r: any) => { m[r.verdict] = (m[r.verdict] || 0) + 1; return m }, {})
+      const histStr = Object.entries(hist).map(([v, n]) => `${n} ${v}`).join(', ')
+      // worst offenders carry their reason, truncated — the feed should answer
+      // "what and why" without opening detail_json
+      const worst = bad.slice(0, 5).map((r: any) =>
+        `${r.id}(${r.drift_pct}%,${r.verdict}${r.why ? ': ' + String(r.why).slice(0, 60) : ''})`).join(' ')
       out.push({
         kind: 'estate-drift',
         signature: 'drift:' + bad.map((r: any) => `${r.id}:${r.verdict}`).sort().join(','),
-        summary: `${bad.length} entities diverge from atlas — worst: ${worst}`,
+        summary: `${bad.length} entities diverge from atlas [${histStr}] — worst: ${worst}`,
         detail: { atlas_age_hours: d.atlas_age_hours, verdicts: d.verdicts, rows: bad.slice(0, 10) },
       })
     }

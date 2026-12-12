@@ -375,7 +375,10 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
             verdict = 'atlas-overcount'
             why = `atlas counted ${symlinks.length} symlinked dir(s) we correctly skip (e.g. ${symlinks[0]}) — its walker follows links, ours doesn't`
             ev.suspect_symlinks = symlinks.slice(0, 5)
-          } else if (indexAt && indexAt < atlasAt) {
+          } else if (indexAt && indexAt < atlasAt && (Date.now() - indexAt) > Number(config.reindex_interval_h ?? 24) * 3600e3) {
+            // index-stale requires BOTH: index predates atlas AND index is older
+            // than its own freshness SLA. Two scans minutes apart on different
+            // clocks must not mass-flag "stale" — a fresh index is fresh.
             verdict = 'index-stale'
             why = `index last ran ${new Date(indexAt).toISOString()} — before the atlas scan; files added since aren't indexed yet. Run POST /estate/reindex`
             ev.index_last_run = new Date(indexAt).toISOString()
