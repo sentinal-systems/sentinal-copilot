@@ -21,7 +21,7 @@ export async function embedBatch(texts: string[]): Promise<number[][]> {
   const res = await fetch(`${BASE}/api/embed`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: MODEL, input: texts.map((t) => t.slice(0, MAX_CHARS)) }),
+    body: JSON.stringify({ model: MODEL, input: texts.map((t) => t.slice(0, MAX_CHARS)), keep_alive: config.keep_alive || '30m' }),
     signal: AbortSignal.timeout(180000),
   })
   if (!res.ok) throw new Error(`embed http ${res.status}: ${(await res.text()).slice(0, 200)}`)

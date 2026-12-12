@@ -26,6 +26,7 @@
   "airgap": false,
   "node_role": "primary",
   "ollama_host": "http://localhost:11434",
+  "keep_alive": "30m",
   "github": {
     "orgs": [
       "sentinal-systems"

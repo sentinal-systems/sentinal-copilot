@@ -22,6 +22,11 @@ async function chat(model: string, messages: { role: string; content: string }[]
       model,
       messages,
       stream: false,
+      // keep models resident after use — default ollama keep_alive is 5m,
+      // so idle copilot looked "unloaded" and every chat paid a cold
+      // model-load. VRAM pressure still evicts LRU; this only extends
+      // the idle window.
+      keep_alive: config.keep_alive || '30m',
       options: { temperature: 0, num_predict: 1500, num_ctx: 8192, ...(opts.options as object || {}) },
       ...(opts.format ? { format: opts.format } : {}),
     }),

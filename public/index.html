@@ -148,8 +148,10 @@ async function refresh() {
     $('airgapChip').textContent = 'airgap: ' + (s.airgap ? 'ON' : 'off')
     $('airgapChip').className = 'chip ' + (s.airgap ? 'on' : 'off')
     const o = s.ollama || {}
-    const loaded = (o.loaded || []).map(m => `${m.name} (${(m.size_vram/1e9).toFixed(1)}GB vram)`).join(', ') || 'none'
-    $('modelInfo').textContent = `router:${o.roles?.router||'?'} worker:${o.roles?.worker||'?'} · loaded: ${loaded}`
+    const loaded = (o.loaded || []).map(m => `${m.name} (${(m.size_vram/1e9).toFixed(1)}GB)`).join(', ') || 'none — idle unload'
+    const resident = new Set((o.loaded || []).map(m => (m.name || '').replace(/:latest$/, '')))
+    const role = (n) => resident.has(n) || resident.has(n + ':latest') ? '✓' : '·'
+    $('modelInfo').textContent = `router:${o.roles?.router||'?'}${role(o.roles?.router||'')} worker:${o.roles?.worker||'?'}${role(o.roles?.worker||'')} embed:${o.roles?.embed||'?'}${role(o.roles?.embed||'')} · resident: ${loaded} · installed: ${(o.installed||[]).length}`
     const totalVram = (o.loaded || []).reduce((a,m)=>a+(m.size_vram||0),0)
     $('vramBar').style.width = Math.min(100, totalVram/8e9*100) + '%'
     $('gpuInfo').textContent = `VRAM used ~${(totalVram/1e9).toFixed(1)} / 8.0 GB · index: ${s.index?.files ?? '?'} files${s.index?.last ? ' · last scan ' + s.index.last.last_run.slice(0,19) : ' · indexing…'}`
