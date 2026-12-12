@@ -110,11 +110,11 @@
       <span style="color:#b48cff">■</span> pipeline
       <span style="color:#8b98a9">■</span> r&amp;d/spike
       <span style="color:#4a5568">■</span> archived
-      &nbsp;·&nbsp; border:
-      <span style="color:#3d9970">■</span> match ≤3%
+      &nbsp;·&nbsp; border (verdict):
+      <span style="color:#3d9970">■</span> match
       <span style="color:#d8a13c">■</span> index ahead
-      <span style="color:#d84f5f">■</span> index behind
-      <span style="color:#5a6478">■</span> no atlas row
+      <span style="color:#d84f5f">■</span> flagged drift
+      <span style="color:#5a6478">■</span> scope-diff / no atlas
       &nbsp;·&nbsp; ops fill:
       <span style="color:#59d0c0">■</span> product
       <span style="color:#b48cff">■</span> pipeline
@@ -320,7 +320,21 @@ async function loadOpsSummary() {
 let tmItems = [], tmHover = -1, tmSel = -1, tmStack = [], tmMode = 'index' // index | atlas
 const MOIRE_STATE_COLOR = { released:'#5ef0a0', product:'#6db6ff', pipeline:'#b48cff', 'r-d':'#8b98a9', spike:'#8b98a9', archived:'#4a5568' }
 const LANE_COLOR = { product:'#59d0c0', pipeline:'#b48cff', 'r-d':'#6f9fff', infra:'#f0a35e', 'private-rd':'#e0708a', archived:'#4a5568' }
-const TM_DEFAULT = 'atlas treemap — click to descend · fill = state · border = index-vs-atlas drift · hover for detail'
+const TM_DEFAULT = 'atlas treemap — click to descend · fill = state · border = drift verdict · hover for detail'
+// verdict → border color. scope-diff is EXPECTED divergence (index skips
+// regenerable dirs atlas counts) — shown dim, never flagged red.
+const TM_VERDICT_COLOR = {
+  'match': '#3d9970',
+  'scope-diff': '#5a6478',
+  'atlas-stale': '#d8a13c', 'atlas-undercount': '#d8a13c',
+  'index-stale': '#d84f5f', 'index-missing-files': '#d84f5f',
+  'atlas-overcount': '#d84f5f', 'no-atlas-data': '#5a6478',
+}
+let tmFlagSummary = ''
+function tmDefaultText() {
+  return TM_DEFAULT + (tmFlagSummary
+    ? `<br><span style="color:#d84f5f">⚑ flagged drift: ${tmFlagSummary}</span>` : '')
+}
 const fmtK = (n) => n==null ? '—' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n)
 const fmtB = (n) => n==null ? '' : n>=1e9 ? (n/1e9).toFixed(1)+'GB' : n>=1e6 ? (n/1e6).toFixed(1)+'MB' : n>=1e3 ? (n/1e3).toFixed(0)+'KB' : n+'B'
 
@@ -354,6 +368,7 @@ async function tmLoadLevel() {
           count: atlasMode ? null : e.indexed_files,
           atlas: e.atlas_files, atlas_bytes: e.atlas_bytes ?? null,
           bytes: null, drift: e.drift_pct, state: e.state, lane: e.lane,
+          verdict: e.verdict ?? null, verdict_why: e.verdict_why ?? null,
           cluster: e.cluster, next_gate: e.next_gate, repos: e.repos,
           entity: e,
           path: e.path, expandable: true,
@@ -362,6 +377,11 @@ async function tmLoadLevel() {
           }
         })
         .sort((a,b) => b._v - a._v)
+      // flagged-drift histogram: real divergence only — match and
+      // scope-diff are healthy/expected and never count as flags
+      const vc = {}
+      tmItems.forEach(t => { if (t.verdict && t.verdict !== 'match' && t.verdict !== 'scope-diff') vc[t.verdict] = (vc[t.verdict] || 0) + 1 })
+      tmFlagSummary = Object.entries(vc).map(([k, n]) => `${n} ${k}`).join(' · ')
     } else {
       const cur = tmStack[tmStack.length-1]
       const r = await fetch('/estate/tree?path=' + encodeURIComponent(cur.path)).then(j)
@@ -431,7 +451,7 @@ function tmDraw() {
   if (!tmItems.length) {
     ctx.fillStyle = '#3a4354'; ctx.font = '12px monospace'
     ctx.fillText('loading…', 16, 24)
-    $('moireReadout').textContent = TM_DEFAULT
+    $('moireReadout').textContent = tmDefaultText()
     return
   }
   tmLayout(tmItems, 4, 4, W-8, H-8)
@@ -440,7 +460,9 @@ function tmDraw() {
     const isEnt = tmStack.length === 0
     ctx.fillStyle = isEnt ? (MOIRE_STATE_COLOR[t.state] || '#8b98a9') + '2e' : '#26314acc'
     let bc = '#3a4a6a'
-    if (isEnt && t.drift != null) {
+    if (isEnt && t.verdict) {
+      bc = TM_VERDICT_COLOR[t.verdict] || '#d84f5f'
+    } else if (isEnt && t.drift != null) {
       const d = t.drift
       bc = Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? '#d8a13c' : '#d84f5f'
     }
@@ -477,13 +499,14 @@ function tmDraw() {
     }
   }
   const t = tmHover >= 0 ? tmItems[tmHover] : (tmSel >= 0 ? tmItems[tmSel] : null)
-  if (!t) { $('moireReadout').innerHTML = TM_DEFAULT; return }
+  if (!t) { $('moireReadout').innerHTML = tmDefaultText(); return }
   let html = `<b>${escapeHtml(t.label)}</b>${t.sub ? ' · ' + escapeHtml(t.sub) : ''}`
   if (tmStack.length === 0) {
     html += t._atlasMode
       ? ` · atlas <b>${fmtB(t.atlas_bytes)}</b> · <b>${(t.atlas||0).toLocaleString()}</b> files`
       : ` · ${t.state||'?'} — indexed <b>${(t.count||0).toLocaleString()}</b> vs atlas <b>${(t.atlas||0).toLocaleString()}</b>` +
-      (t.drift != null ? ` · drift <b style="color:${Math.abs(t.drift)>3?'var(--bad)':'var(--ok)'}">${t.drift>0?'+':''}${t.drift}%</b>` : ' · no atlas row')
+      (t.drift != null ? ` · drift <b style="color:${Math.abs(t.drift)>3?'var(--bad)':'var(--ok)'}">${t.drift>0?'+':''}${t.drift}%</b>` : ' · no atlas row') +
+      (t.verdict && t.verdict !== 'match' ? ` · <b style="color:${TM_VERDICT_COLOR[t.verdict]||'var(--bad)'}">${t.verdict}</b>` + (t.verdict_why ? `<br><span style="color:#8b98a9">${escapeHtml(t.verdict_why)}</span>` : '') : '')
   } else {
     html += ` · <b>${(t.count||0).toLocaleString()}</b> files${t.bytes? ' · '+fmtB(t.bytes):''} — click to descend`
   }

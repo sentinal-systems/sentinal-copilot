@@ -18,6 +18,7 @@ import { loadManifests, tools, getTool, executeTool, setAirgap, restoreAirgap } 
 import { dispatch } from './dispatch.ts'
 import { ollamaStatus } from './ollama.ts'
 import { findFiles, indexStats, reindex, loadEntityPaths, filesUnderPath, childrenUnderPath } from './indexer.ts'
+import { driftVerdict } from './drift.ts'
 import { startEmbedder, embedderStatus, semanticSearch } from './embedder.ts'
 import { startProactive, proactiveFindings, proactiveStatus } from './proactive.ts'
 
@@ -180,9 +181,12 @@ const server = createServer(async (req: any, res: any) => {
     if (req.method === 'GET' && p === '/estate/entities') {
       const { loadEntityPaths, filesUnderPath } = await import('./indexer.ts')
       const ents = await loadEntityPaths()
+      const atlas = readJsonBom(resolve(root, '..', 'sentinal-ops-atlas', 'latest.json'), {})
+      const atlasAt = atlas.generated_utc ? new Date(atlas.generated_utc).getTime() : 0
       return json(res, 200, {
         entities: ents.map((e) => {
           const indexed = filesUnderPath(e.path)
+          const v = driftVerdict({ id: e.id, path: e.path, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null }, atlasAt)
           return {
             id: e.id, name: e.name, path: e.path,
             indexed_files: indexed,
@@ -190,6 +194,7 @@ const server = createServer(async (req: any, res: any) => {
             atlas_bytes: e.atlas_bytes ?? null,
             atlas_newest: e.atlas_newest ?? null,
             drift_pct: e.atlas_files ? Math.round(((indexed - e.atlas_files) / e.atlas_files) * 100) : null,
+            verdict: v.verdict, verdict_why: v.why ?? null,
           }
         }),
       })
@@ -220,6 +225,7 @@ const server = createServer(async (req: any, res: any) => {
       const ents = await loadEntityPaths()
       const atlas = readJsonBom(resolve(root, '..', 'sentinal-ops-atlas', 'latest.json'), {})
       const atlasById = new Map((atlas.rows || []).map((r: any) => [r.id, r]))
+      const atlasAt = atlas.generated_utc ? new Date(atlas.generated_utc).getTime() : 0
       const state = url.searchParams.get('state') || ''
       const file = (url.searchParams.get('file') || '').replace(/\.json$/, '')
       const q = (url.searchParams.get('q') || '').toLowerCase()
@@ -230,12 +236,14 @@ const server = createServer(async (req: any, res: any) => {
           const at = atlasById.get(e.id)
           const af = at?.files ?? null
           const idx = filesUnderPath(e.path)
+          const v = driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null }, atlasAt)
           return {
             id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
             cluster: e.cluster ?? null, next_gate: e.next_gate ?? null, repos: e.repos || null,
             registry_file: e.registry_file, path: e.path,
             indexed_files: idx, atlas_files: af, atlas_bytes: at?.bytes ?? null,
             drift_pct: af ? Math.round(((idx - af) / af) * 100) : null,
+            verdict: v.verdict, verdict_why: v.why ?? null,
           }
         })
         .sort((a, b) => a.id.localeCompare(b.id))
