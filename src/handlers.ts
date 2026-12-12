@@ -4,6 +4,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { open, rename, mkdir, stat, opendir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { dirname, resolve, sep, basename, join, isAbsolute } from 'node:path'
 import { config, db } from './db.ts'
 import { findFiles, entityForPath, loadEntityPaths, loadDeclaredRepoMap, filesUnderPath, newestMtimeUnderPath, lastReindex } from './indexer.ts'
@@ -363,6 +364,13 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
           const atlasNewest = at?.newest_utc ? new Date(at.newest_utc).getTime() : null
           const indexAt = lastReindex()?.last_run ? new Date(lastReindex()!.last_run).getTime() : 0
           const symlinks = await findSymlinkDirs(e.path)
+          // index-behind divergence: trees containing dirs the index
+          // deliberately ignores (Unity Library, node_modules, .git, build
+          // caches) produce EXPECTED scope differences — atlas counts raw
+          // footprint, index counts knowledge. Honest wording: "consistent
+          // with", not "proven" — we don't recount the ignored trees here.
+          const ignoreCandidates = ['Library', 'node_modules', '.git', 'Temp', 'Obj', 'Build', 'build', 'Builds', 'Logs']
+          const hasIgnored = ignoreCandidates.some((d) => existsSync(join(e.path, d)))
           if (symlinks.length) {
             verdict = 'atlas-overcount'
             why = `atlas counted ${symlinks.length} symlinked dir(s) we correctly skip (e.g. ${symlinks[0]}) — its walker follows links, ours doesn't`
@@ -373,7 +381,11 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
             ev.index_last_run = new Date(indexAt).toISOString()
           } else if (newest && atlasNewest && newest < atlasNewest) {
             verdict = 'index-missing-files'
-            why = `atlas saw newer content (${at.newest_utc}) than our newest indexed file — files may have been deleted/moved since the scan`
+            why = `atlas saw newer content (${at.newest_utc}) than our newest indexed file — files may have been deleted/moved since the scan` +
+              (hasIgnored ? ' — NOTE: tree contains ignore-set dirs; the atlas-newest file may live in one (e.g. build/ caches)' : '')
+          } else if (hasIgnored) {
+            verdict = 'scope-diff'
+            why = `index intentionally skips regenerable dirs (Library/node_modules/.git/build caches) present in this tree — atlas counts raw footprint, index counts knowledge. divergence expected, not drift`
           } else {
             verdict = 'atlas-overcount'
             why = `our newest file is not older than atlas's newest — atlas likely counted files we intentionally skip (symlinks/junctions or ignore-set)`
