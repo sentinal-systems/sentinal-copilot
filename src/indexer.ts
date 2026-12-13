@@ -281,11 +281,24 @@ export function lastReindex(): IndexStats | null {
 // funnel through it. Guarded so overlapping runs can't stack.
 let _reindexInFlight = false
 export async function maybeReindex(minIntervalH = Number(config.reindex_interval_h ?? 24)): Promise<'ran' | 'fresh' | 'busy' | 'disabled'> {
-  if (minIntervalH <= 0) return 'disabled'
+  if (minIntervalH <= 0 && !(config as any).reindex_at_hour) return 'disabled'
   if (_reindexInFlight) return 'busy'
   const last = lastReindex()
   const ageH = last?.last_run ? (Date.now() - new Date(last.last_run).getTime()) / 3600000 : Infinity
-  if (ageH < minIntervalH) return 'fresh'
+  // wall-clock schedule: reindex_at_hour (local) fires at the first
+  // proactive tick after the slot — a fixed daily time instead of a
+  // drifting 24h interval. The interval remains the backstop if the
+  // clock config is removed.
+  const atHour = Number((config as any).reindex_at_hour ?? 0)
+  let due = ageH >= minIntervalH
+  if (atHour > 0) {
+    const now = new Date()
+    const slot = new Date(now); slot.setHours(atHour, 0, 0, 0)
+    if (now < slot) slot.setDate(slot.getDate() - 1) // today's slot hasn't happened yet
+    const lastT = last?.last_run ? new Date(last.last_run).getTime() : 0
+    due = due || lastT < slot.getTime()
+  }
+  if (!due) return 'fresh'
   _reindexInFlight = true
   try {
     const stats = await reindex((m) => console.log('[index:auto]', m))

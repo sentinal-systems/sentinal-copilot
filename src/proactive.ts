@@ -3,6 +3,7 @@
 // signature: same finding set bumps seen_count instead of spamming rows.
 
 import { createHash, randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { db, config } from './db.ts'
 import { opsDigest, estateDrift, githubRepos } from './handlers.ts'
 import { emitGapProposals, emitLocalGapProposals } from './proposals.ts'
@@ -41,20 +42,38 @@ async function collect(): Promise<Finding[]> {
   // falls back). s9.6: instruments must say when their own dependencies are missing.
   // TWO probes before crying wolf: a 2.5s probe starved by a Unity build is not
   // a dead service — single-sample instruments lie (maturity-gate lesson).
+  // Process liveness splits the verdict: no ollama.exe = truly down (one
+  // failed probe is enough); process alive but API stalled = load, needs
+  // THREE probes across ~9s — boot warmup and embed batches legitimately
+  // starve /api/tags for seconds at a time.
   const ollamaProbe = async () => {
     try {
       const r = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(5000) })
       return r.ok
     } catch { return false }
   }
+  const ollamaProcAlive = () => {
+    try {
+      const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq ollama.exe', '/NH'], { encoding: 'utf8' })
+      return /ollama\.exe/i.test(out)
+    } catch { return true } // can't determine — don't assume dead
+  }
   if (!(await ollamaProbe())) {
-    await new Promise((r) => setTimeout(r, 1500))
-    if (!(await ollamaProbe())) {
+    const alive = ollamaProcAlive()
+    // process dead → one failed probe is proof. process alive but API
+    // stalling → demand three failures across ~9s before crying wolf.
+    let down = !alive
+    for (let i = 1; alive && !down && i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 3000))
+      if (await ollamaProbe()) break // recovered — any success clears it
+      down = i === 2 // third consecutive failure
+    }
+    if (down) {
       out.push({
         kind: 'ollama-down',
         signature: 'ollama:unreachable',
         summary: 'ollama unreachable — recall degraded to FTS-only, dispatch/embeddings impaired. start the service or accept degraded cognition',
-        detail: { host: 'http://127.0.0.1:11434', probes: 2 },
+        detail: { host: 'http://127.0.0.1:11434', process_alive: alive },
       })
     }
   }
