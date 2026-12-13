@@ -312,10 +312,16 @@ export async function maybeReindex(minIntervalH = Number(config.reindex_interval
 
 // --- entity linking: sentinal-ops registry local_path -> entity id ---
 export interface EntityPath {
-  id: string; name: string; path: string
+  id: string; name: string; path: string | null
   state?: string; lane?: string; maturity?: number; summary?: string; registry_file?: string
   cluster?: string | null; next_gate?: string; repos?: Record<string, string | null>
   atlas_files?: number; atlas_bytes?: number; atlas_newest?: string; atlas_scan?: string
+  // delivery-model fields (DRAFT-delivery-and-deps, ratified 2026-12-13):
+  // remote_declared = deployments[] but no local_path — coverage is remote,
+  // not missing. delivery/deps_external are descriptors, never gates.
+  delivery?: string | null; remote_declared?: boolean
+  deployments?: { kind?: string; ref?: string; evidence?: string }[]
+  deps_external?: { name?: string; required?: boolean; rail?: string; degrades?: string }[]
 }
 
 const OPS_REGISTRY = resolve(ROOT, '..', 'sentinal-ops', 'registry')
@@ -345,11 +351,16 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
         const d = parseJsonBom(await readFile(join(OPS_REGISTRY, f), 'utf8'))
         const arr = Array.isArray(d) ? d : (d.entities || Object.values(d))
         for (const e of arr as any[]) {
-          if (!e?.local_path) continue
+          const remoteDeclared = !e?.local_path && Array.isArray(e?.deployments) && e.deployments.length > 0
+          if (!e?.local_path && !remoteDeclared) continue
           const at = atlas.get(e.id)
           list.push({
             id: e.id, name: e.name || e.id,
-            path: String(e.local_path).replace(/\//g, '\\').replace(/[\\/]+$/, ''),
+            path: e.local_path ? String(e.local_path).replace(/\//g, '\\').replace(/[\\/]+$/, '') : null,
+            remote_declared: remoteDeclared || undefined,
+            delivery: e.delivery ?? null,
+            deployments: e.deployments ?? undefined,
+            deps_external: e.deps_external ?? undefined,
             state: e.state, lane: e.lane, maturity: e.maturity, summary: e.summary,
             cluster: e.cluster ?? null, next_gate: e.next_gate, repos: e.repos || null,
             registry_file: f,
@@ -360,7 +371,8 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
     }
   } catch { /* registry absent — entity tagging disabled */ }
   // shortest path first so the most specific (longest) entity wins the tag
-  list.sort((a, b) => a.path.length - b.path.length)
+  // (remote-declared entities have path:null — sort key '', never match a prefix)
+  list.sort((a, b) => (a.path || '').length - (b.path || '').length)
   _entityCache = { at: Date.now(), list }
   return list
 }
@@ -414,6 +426,7 @@ export async function backfillEntityTags(): Promise<{ tagged: number; entities: 
   const upd = db.prepare(`UPDATE estate_files SET entity_id=? WHERE path LIKE ? ESCAPE '!'`)
   let tagged = 0
   for (const e of ents) {
+    if (!e.path) continue // remote-declared entities own no local prefix
     const prefix = (e.path + '\\').replace(/[!%_]/g, (c) => '!' + c)
     const r = upd.run(e.id, prefix + '%')
     tagged += Number(r.changes || 0)
@@ -425,6 +438,7 @@ export async function entityForPath(p: string): Promise<EntityPath | null> {
   const norm = p.replace(/\//g, '\\').replace(/[\\/]+$/, '').toLowerCase()
   let best: EntityPath | null = null
   for (const e of await loadEntityPaths()) {
+    if (!e.path) continue
     const ep = e.path.toLowerCase()
     if ((norm === ep || norm.startsWith(ep + '\\')) && (!best || e.path.length > best.path.length)) best = e
   }

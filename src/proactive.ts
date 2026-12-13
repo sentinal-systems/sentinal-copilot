@@ -107,11 +107,15 @@ async function collect(): Promise<Finding[]> {
   // 2. github estate gaps — remote repos the registry doesn't know
   try {
     const g: any = await githubRepos({})
-    if (g.unregistered > 0 || g.remote_only > 0) {
+    // gaps[] is the honest trigger — unregistered OR remote-without-
+    // declared-home. remote-declared entities (deployments[], no local
+    // checkout) are excluded upstream in githubRepos.
+    const realGaps = (g.gaps || []).length
+    if (realGaps > 0) {
       out.push({
         kind: 'github-gaps',
-        signature: `gh:${g.unregistered}:${g.remote_only}`,
-        summary: `github: ${g.unregistered} unregistered repos, ${g.remote_only} remote-only of ${g.total}`,
+        signature: `gh:${g.unregistered}:${realGaps}`,
+        summary: `github: ${g.unregistered} unregistered repos, ${realGaps} undeclared-remote of ${g.total}`,
         detail: { gaps: (g.gaps || []).slice(0, 40) },
       })
       // unregistered repos → proposal files in sentinal-ops inbox;

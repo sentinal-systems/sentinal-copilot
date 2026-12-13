@@ -327,6 +327,16 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
   let rows = await Promise.all(ents
     .filter((e) => !q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q))
     .map(async (e) => {
+      // remote-declared: deployments[] but no local_path — coverage is
+      // remote by design, not missing. No index/atlas comparison applies.
+      if (!e.path) {
+        return {
+          id: e.id, name: e.name, state: e.state, delivery: e.delivery ?? null,
+          indexed_files: 0, atlas_files: null, drift_pct: null, index_newest: null,
+          verdict: 'remote-declared',
+          why: 'deployments declared, no local home — coverage is remote',
+        }
+      }
       const indexed = filesUnderPath(e.path)
       const at = atlasById.get(e.id)
       const atlasFiles = at?.files ?? null
@@ -415,9 +425,10 @@ export async function estateCoverage() {
   // entities each see their full subtree), unlike entity_id tags which
   // only credit the most specific claimant
   const rows = ents.map((e) => {
-    const indexed = filesUnderPath(e.path)
+    const indexed = e.path ? filesUnderPath(e.path) : 0
     return {
       id: e.id, name: e.name, state: e.state, lane: e.lane,
+      delivery: e.delivery ?? null, remote_declared: !!e.remote_declared,
       indexed_files: indexed,
       atlas_files: e.atlas_files ?? null,
       drift_pct: e.atlas_files ? Math.round(((indexed - e.atlas_files) / e.atlas_files) * 100) : null,
@@ -597,9 +608,13 @@ export async function githubRepos(args: { q?: string; owner?: string; include_re
     })
     if (args.owner) repos = repos.filter((r: any) => r.owner === args.owner || r.full_name.startsWith(args.owner + '/'))
   }
+  // remote-declared entities (deployments[], no local_path) own their repos
+  // remotely by design — not gaps. Coverage is remote, not missing.
+  const remoteDeclaredIds = new Set(ents.filter((e) => e.remote_declared).map((e) => e.id))
   // ops/atlas are the source of truth: a repo the registry doesn't know
-  // and this PC doesn't have checked out is a genuine estate gap.
-  const gaps = repos.filter((r: any) => !r.entity_id || !r.local_checkout)
+  // and this PC doesn't have checked out is a genuine estate gap — unless
+  // its entity declares remote deployments.
+  const gaps = repos.filter((r: any) => !r.entity_id || (!r.local_checkout && !remoteDeclaredIds.has(r.entity_id)))
   return {
     github_user: data.user,
     fetched_at: data.fetched_at,

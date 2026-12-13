@@ -188,8 +188,10 @@ const server = createServer(async (req: any, res: any) => {
       const atlasAt = atlas.generated_utc ? new Date(atlas.generated_utc).getTime() : 0
       return json(res, 200, {
         entities: ents.map((e) => {
-          const indexed = filesUnderPath(e.path)
-          const v = driftVerdict({ id: e.id, path: e.path, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null }, atlasAt)
+          const indexed = e.path ? filesUnderPath(e.path) : 0
+          const v = e.path
+            ? driftVerdict({ id: e.id, path: e.path, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null }, atlasAt)
+            : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
             id: e.id, name: e.name, path: e.path,
             indexed_files: indexed,
@@ -198,6 +200,7 @@ const server = createServer(async (req: any, res: any) => {
             atlas_newest: e.atlas_newest ?? null,
             drift_pct: e.atlas_files ? Math.round(((indexed - e.atlas_files) / e.atlas_files) * 100) : null,
             verdict: v.verdict, verdict_why: v.why ?? null,
+            delivery: e.delivery ?? null, remote_declared: !!e.remote_declared,
           }
         }),
       })
@@ -238,11 +241,14 @@ const server = createServer(async (req: any, res: any) => {
         .map((e) => {
           const at = atlasById.get(e.id)
           const af = at?.files ?? null
-          const idx = filesUnderPath(e.path)
-          const v = driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null }, atlasAt)
+          const idx = e.path ? filesUnderPath(e.path) : 0
+          const v = e.path
+            ? driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null }, atlasAt)
+            : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
             id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
             cluster: e.cluster ?? null, next_gate: e.next_gate ?? null, repos: e.repos || null,
+            delivery: e.delivery ?? null, remote_declared: !!e.remote_declared,
             registry_file: e.registry_file, path: e.path,
             indexed_files: idx, atlas_files: af, atlas_bytes: at?.bytes ?? null,
             drift_pct: af ? Math.round(((idx - af) / af) * 100) : null,
