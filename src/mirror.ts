@@ -158,21 +158,37 @@ export async function publishMirror(): Promise<MirrorResult> {
   }
   if (!hasChanges && ahead === 0) return out
 
-  // rebase-safe push across BOTH writers: `git pull --rebase` only
-  // integrates origin (github), but origin's pushurls also hit the VPS —
-  // whose cron commits independently. Fetch vps and rebase onto its tip
-  // too, or the dual push gets non-fast-forward rejected (seen live).
+  // Two-remote sync: origin's pushurls hit github AND the VPS, whose cron
+  // writes independently — they diverge regularly. For each remote tip we
+  // don't contain, MERGE it (fast-forwards when strictly ahead, merge
+  // commit only on real divergence). Never rebase remote tips in: rebase
+  // rewrites SHAs, which permanently wedges the OTHER remote's push —
+  // that was the non-fast-forward loop observed live.
+  // Conflicts are expected only in generated mirror/ files — ours (the
+  // newest export) wins. Any other conflict aborts honestly.
   const syncRemotes = async (): Promise<string | null> => {
-    const pull = await git(['pull', '--rebase', '--autostash'])
-    if (pull.code !== 0) return `git pull --rebase: ${pull.out.slice(0, 200)}`
+    await git(['fetch', 'origin'])
     await git(['fetch', 'vps'])
-    const behind = await git(['rev-list', '--count', 'HEAD..vps/main'])
-    if (behind.code === 0 && (parseInt(behind.out.trim(), 10) || 0) > 0) {
-      const rb = await git(['rebase', '--autostash', 'vps/main'])
-      if (rb.code !== 0) {
-        await git(['rebase', '--abort']).catch(() => {})
-        return `git rebase vps/main: ${rb.out.slice(0, 200)}`
+    for (const ref of ['origin/main', 'vps/main']) {
+      const behind = await git(['rev-list', '--count', `HEAD..${ref}`])
+      if (behind.code !== 0 || (parseInt(behind.out.trim(), 10) || 0) === 0) continue
+      const mg = await git(['merge', '--no-edit', '--autostash', ref])
+      if (mg.code === 0) continue
+      const st = await git(['status', '--porcelain'])
+      const conflicts = st.out.split('\n').filter((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l))
+      const generatedOnly = conflicts.length > 0 && conflicts.every((l) => l.slice(3).startsWith('mirror/'))
+      if (generatedOnly) {
+        await git(['checkout', '--ours', '--', 'mirror/'])
+        await git(['add', '--', 'mirror/'])
+        const c = await git(['commit', '--no-edit'])
+        if (c.code !== 0) {
+          await git(['merge', '--abort'])
+          return `merge ${ref} commit: ${c.out.slice(0, 150)}`
+        }
+        continue
       }
+      await git(['merge', '--abort'])
+      return `merge ${ref} conflicts: ${conflicts.map((l) => l.slice(3).trim()).join(', ').slice(0, 150) || mg.out.slice(0, 150)}`
     }
     return null
   }
