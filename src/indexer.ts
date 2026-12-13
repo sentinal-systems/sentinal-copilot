@@ -290,10 +290,11 @@ export async function maybeReindex(minIntervalH = Number(config.reindex_interval
   // drifting 24h interval. The interval remains the backstop if the
   // clock config is removed.
   const atHour = Number((config as any).reindex_at_hour ?? 0)
+  const atMin = Number((config as any).reindex_at_minute ?? 0)
   let due = ageH >= minIntervalH
-  if (atHour > 0) {
+  if (atHour > 0 || atMin > 0) {
     const now = new Date()
-    const slot = new Date(now); slot.setHours(atHour, 0, 0, 0)
+    const slot = new Date(now); slot.setHours(atHour, atMin, 0, 0)
     if (now < slot) slot.setDate(slot.getDate() - 1) // today's slot hasn't happened yet
     const lastT = last?.last_run ? new Date(last.last_run).getTime() : 0
     due = due || lastT < slot.getTime()
