@@ -324,6 +324,8 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
   const atlasAgeH = Math.round((Date.now() - atlasAt) / 3600000)
   const q = String(args.entity || '').toLowerCase()
   const { statsUnderPath, newestFilesUnderPath } = await import('./indexer.ts')
+  const { remoteSyncRollup } = await import('./remotesync.ts')
+  const remoteMap = remoteSyncRollup()
   let rows = await Promise.all(ents
     .filter((e) => !q || e.id.toLowerCase().includes(q) || (e.name || '').toLowerCase().includes(q))
     .map(async (e) => {
@@ -405,10 +407,19 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
           }
         }
       }
+      // remote-ahead overrides benign file verdicts — same rule as the
+      // light classifier in drift.ts: hard local problems keep their verdict.
+      const rs = remoteMap.get(e.id)
+      if (rs?.status === 'remote-ahead' && ['match', 'scope-diff', 'no-atlas-data'].includes(verdict)) {
+        verdict = 'remote-behind'
+        why = `${rs.repo || 'declared repo'} default branch has commits the local checkout lacks — pushed from another device/session; the index cannot see them. git pull to reconcile`
+        ev.remote_sync = rs.status
+      }
       return {
         id: e.id, name: e.name, state: e.state,
         indexed_files: indexed, atlas_files: atlasFiles, drift_pct: drift,
         index_newest: newest ? new Date(newest).toISOString() : null,
+        remote_sync: rs ? { status: rs.status, repo: rs.repo, checked_at: rs.checked_at } : null,
         verdict, why: why || undefined, evidence: Object.keys(ev).length ? ev : undefined,
       }
     }))
@@ -480,7 +491,7 @@ const normRepoName = (s: string) => s.toLowerCase().replace(/[\s_]+/g, '-')
 // URL directly — no git subprocess, works for the ~100 checkouts we have.
 let _localRepoCache: { at: number; repos: Map<string, { path: string; entity_id: string | null }> } | null = null
 
-async function localGitRepos(): Promise<Map<string, { path: string; entity_id: string | null }>> {
+export async function localGitRepos(): Promise<Map<string, { path: string; entity_id: string | null }>> {
   if (_localRepoCache && Date.now() - _localRepoCache.at < 10 * 60_000) return _localRepoCache.repos
   const { readdir, readFile, stat } = await import('node:fs/promises')
   const out = new Map<string, { path: string; entity_id: string | null }>()

@@ -183,14 +183,17 @@ const server = createServer(async (req: any, res: any) => {
 
     if (req.method === 'GET' && p === '/estate/entities') {
       const { loadEntityPaths, filesUnderPath } = await import('./indexer.ts')
+      const { remoteSyncRollup } = await import('./remotesync.ts')
       const ents = await loadEntityPaths()
       const atlas = readJsonBom(resolve(root, '..', 'sentinal-ops-atlas', 'latest.json'), {})
       const atlasAt = atlas.generated_utc ? new Date(atlas.generated_utc).getTime() : 0
+      const remoteMap = remoteSyncRollup()
       return json(res, 200, {
         entities: ents.map((e) => {
           const indexed = e.path ? filesUnderPath(e.path) : 0
+          const rs = remoteMap.get(e.id)
           const v = e.path
-            ? driftVerdict({ id: e.id, path: e.path, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null }, atlasAt)
+            ? driftVerdict({ id: e.id, path: e.path, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
             : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
             id: e.id, name: e.name, path: e.path,
@@ -201,6 +204,7 @@ const server = createServer(async (req: any, res: any) => {
             drift_pct: e.atlas_files ? Math.round(((indexed - e.atlas_files) / e.atlas_files) * 100) : null,
             verdict: v.verdict, verdict_why: v.why ?? null,
             delivery: e.delivery ?? null, remote_declared: !!e.remote_declared,
+            remote_sync: rs ? { status: rs.status, repo: rs.repo, checked_at: rs.checked_at, repos: rs.repos } : null,
           }
         }),
       })
@@ -228,10 +232,12 @@ const server = createServer(async (req: any, res: any) => {
     }
 
     if (req.method === 'GET' && p === '/ops/entities') {
+      const { remoteSyncRollup } = await import('./remotesync.ts')
       const ents = await loadEntityPaths()
       const atlas = readJsonBom(resolve(root, '..', 'sentinal-ops-atlas', 'latest.json'), {})
       const atlasById = new Map((atlas.rows || []).map((r: any) => [r.id, r]))
       const atlasAt = atlas.generated_utc ? new Date(atlas.generated_utc).getTime() : 0
+      const remoteMap = remoteSyncRollup()
       const state = url.searchParams.get('state') || ''
       const file = (url.searchParams.get('file') || '').replace(/\.json$/, '')
       const q = (url.searchParams.get('q') || '').toLowerCase()
@@ -242,13 +248,15 @@ const server = createServer(async (req: any, res: any) => {
           const at = atlasById.get(e.id)
           const af = at?.files ?? null
           const idx = e.path ? filesUnderPath(e.path) : 0
+          const rs = remoteMap.get(e.id)
           const v = e.path
-            ? driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null }, atlasAt)
+            ? driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
             : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
             id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
             cluster: e.cluster ?? null, next_gate: e.next_gate ?? null, repos: e.repos || null,
             delivery: e.delivery ?? null, remote_declared: !!e.remote_declared,
+            remote_sync: rs ? { status: rs.status, repo: rs.repo, checked_at: rs.checked_at, repos: rs.repos } : null,
             registry_file: e.registry_file, path: e.path,
             indexed_files: idx, atlas_files: af, atlas_bytes: at?.bytes ?? null,
             drift_pct: af ? Math.round(((idx - af) / af) * 100) : null,

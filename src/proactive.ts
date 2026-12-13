@@ -201,6 +201,12 @@ export async function proactiveRun(): Promise<{ recorded: number; findings: numb
   // ingest shared work journal (sentinal-ops/journal/) — idempotent
   const { ingestJournal, journalAppend } = await import('./journal.ts')
   await ingestJournal().catch(() => {})
+  // remote-sync refresh — ls-remote per declared repo; drift verdicts read
+  // the persisted rollup, so this must run BEFORE collect() sees them.
+  const { refreshRemoteSync } = await import('./remotesync.ts')
+  await refreshRemoteSync().then((r) => {
+    if (r.remote_ahead || r.diverged || r.local_ahead) console.log(`[remotesync] ${r.remote_ahead} remote-ahead, ${r.diverged} diverged, ${r.local_ahead} local-ahead of ${r.checked} repos`)
+  }).catch((e) => { _lastError = `remotesync: ${String(e).slice(0, 200)}` })
   const findings = await collect()
   const staged = await stageHygieneMoves().catch(() => 0)
   // unregistered local project dirs -> add-entity proposals (auto-propagation)

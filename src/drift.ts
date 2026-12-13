@@ -26,6 +26,11 @@ export interface DriftRow {
   indexed_files: number
   atlas_files: number | null
   atlas_newest?: string | null
+  // remote-sync rollup (remotesync.ts): 'remote-ahead' means GitHub has
+  // commits the local checkout lacks — files can match atlas perfectly
+  // while canonical truth is elsewhere (laptop/Devin-cloud pushes).
+  remote_status?: string | null
+  remote_repo?: string | null
 }
 
 export interface DriftVerdict {
@@ -36,6 +41,20 @@ export interface DriftVerdict {
 // atlasAt: atlas scan time in ms. Returns null-verdict callers should
 // treat as 'match'/unclassified — only called for divergent rows.
 export function driftVerdict(e: DriftRow, atlasAt: number): DriftVerdict {
+  const fv = fileDriftVerdict(e, atlasAt)
+  // remote-ahead overrides only BENIGN file verdicts: a hard local problem
+  // (missing files, stale index) stays visible on its own verdict; the
+  // remote_sync field still carries the divergence on the row.
+  if (e.remote_status === 'remote-ahead' && ['match', 'scope-diff', 'no-atlas-data'].includes(fv.verdict)) {
+    return {
+      verdict: 'remote-behind',
+      why: `${e.remote_repo || 'declared repo'} default branch has commits the local checkout lacks — pushed from another device/session; the index cannot see them. git pull to reconcile`,
+    }
+  }
+  return fv
+}
+
+function fileDriftVerdict(e: DriftRow, atlasAt: number): DriftVerdict {
   const indexed = e.indexed_files
   const af = e.atlas_files
   if (af == null) {
