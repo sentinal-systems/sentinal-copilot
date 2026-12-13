@@ -45,12 +45,23 @@ export async function workerChat(messages: { role: string; content: string }[], 
 }
 
 export async function ollamaStatus() {
+  // reachable is a REAL probe, not inferred from empty lists — §9.6: an
+  // unreachable backend must say so, not impersonate "zero models installed"
+  const reachable = await fetch(`${BASE}/api/tags`, { signal: AbortSignal.timeout(5000) })
+    .then((r) => r.ok).catch(() => false)
+  if (!reachable) {
+    return {
+      host: BASE, reachable: false, error: `ollama unreachable at ${BASE}`,
+      installed: [], loaded: [],
+      roles: { router: ROUTER, worker: WORKER, embed: config.models.embed },
+    }
+  }
   const [tags, ps] = await Promise.all([
     fetch(`${BASE}/api/tags`).then((r) => r.json()).catch(() => ({ models: [] })),
     fetch(`${BASE}/api/ps`).then((r) => r.json()).catch(() => ({ models: [] })),
   ])
   return {
-    host: BASE,
+    host: BASE, reachable: true,
     installed: ((tags as any).models || []).map((m: any) => m.name),
     loaded: ((ps as any).models || []).map((m: any) => ({ name: m.name, size_vram: m.size_vram, size: m.size, expires_at: m.expires_at })),
     roles: { router: ROUTER, worker: WORKER, embed: config.models.embed },

@@ -30,7 +30,9 @@ try {
   }
 } catch { /* ops registry optional — local config only */ }
 
-const db = new DatabaseSync(resolve(root, 'data', 'copilot.db'))
+// COPILOT_DB lets tests/secondary nodes run against an isolated state file —
+// the degrade harness spawns throwaway servers without touching real truth.
+const db = new DatabaseSync(process.env.COPILOT_DB || resolve(root, 'data', 'copilot.db'))
 db.exec('PRAGMA journal_mode = WAL')
 db.exec('PRAGMA busy_timeout = 10000')
 db.exec('PRAGMA foreign_keys = ON')

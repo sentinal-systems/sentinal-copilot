@@ -24,35 +24,41 @@ import { startProactive, proactiveFindings, proactiveStatus } from './proactive.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '..')
-const PORT: number = config.port
+// COPILOT_PORT/COPILOT_TEST: the degrade harness spawns isolated instances —
+// test ports, throwaway DBs, and NO background jobs (proactive would git-push
+// the mirror; warmup would hammer a dead ollama for 3×3min timeouts).
+const PORT: number = Number(process.env.COPILOT_PORT || config.port)
+const IS_TEST = process.env.COPILOT_TEST === '1'
 
 restoreAirgap()
 loadManifests()
 
-// semantic embedder — background, low priority; no-op if model missing
-import('./embedder.ts').then(async ({ startEmbedder }) => {
-  const { modelAvailable } = await import('./ollama.ts')
-  if (await modelAvailable(config.models.embed || 'nomic-embed-text')) startEmbedder()
-}).catch(() => { /* embedder optional */ })
-startProactive()
-// warm role models into VRAM at boot — fire-and-forget, keep_alive lets
-// them decay after the idle window rather than starting fully cold
-void warmModels().catch(() => {})
+if (!IS_TEST) {
+  // semantic embedder — background, low priority; no-op if model missing
+  import('./embedder.ts').then(async ({ startEmbedder }) => {
+    const { modelAvailable } = await import('./ollama.ts')
+    if (await modelAvailable(config.models.embed || 'nomic-embed-text')) startEmbedder()
+  }).catch(() => { /* embedder optional */ })
+  startProactive()
+  // warm role models into VRAM at boot — fire-and-forget, keep_alive lets
+  // them decay after the idle window rather than starting fully cold
+  void warmModels().catch(() => {})
 
-// hydrate mirror findings on boot (secondary nodes get the primary's
-// proactive state; harmless no-op on the primary — same data)
-import('./mirror.ts').then((m) => {
-  const r = m.hydrateFindings()
-  if (r.imported || r.resolved) console.log(`[mirror] hydrated ${r.imported} findings, resolved ${r.resolved}`)
-}).catch(() => { /* mirror optional */ })
+  // hydrate mirror findings on boot (secondary nodes get the primary's
+  // proactive state; harmless no-op on the primary — same data)
+  import('./mirror.ts').then((m) => {
+    const r = m.hydrateFindings()
+    if (r.imported || r.resolved) console.log(`[mirror] hydrated ${r.imported} findings, resolved ${r.resolved}`)
+  }).catch(() => { /* mirror optional */ })
 
-// publish current state on boot too — launching the copilot IS a sync
-// event, don't make remote viewers wait for the next hourly tick
-setTimeout(() => {
-  import('./mirror.ts').then((m) => m.publishMirror())
-    .then((r) => { if (r.pushed || r.committed) console.log('[mirror] boot publish:', JSON.stringify(r)) })
-    .catch(() => {})
-}, 10_000)
+  // publish current state on boot too — launching the copilot IS a sync
+  // event, don't make remote viewers wait for the next hourly tick
+  setTimeout(() => {
+    import('./mirror.ts').then((m) => m.publishMirror())
+      .then((r) => { if (r.pushed || r.committed) console.log('[mirror] boot publish:', JSON.stringify(r)) })
+      .catch(() => {})
+  }, 10_000)
+}
 
 const startedAt = Date.now()
 // build stamp: HEAD sha at daemon start — Start-Copilot.ps1 compares it to
