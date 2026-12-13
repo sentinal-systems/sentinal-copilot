@@ -624,6 +624,7 @@ function opsPick(id) {
     (e.registry_file ? ` <span class="tag">(${esc(e.registry_file)})</span>` : '') + '<br>' +
     (e.next_gate ? `<span class="muted">next: ${esc(String(e.next_gate).slice(0, 160))}</span><br>` : '') +
     (repoNames ? `<span class="muted">repos: ${esc(repoNames)}</span><br>` : '') +
+    (e.remote_sync && e.remote_sync.status !== 'synced' ? `<span class="muted">remote-sync: ${esc(e.remote_sync.status)}${e.remote_sync.repo ? ' · ' + esc(e.remote_sync.repo) : ''}</span><br>` : '') +
     (L.queue ? `<span class="muted">queue #${L.queue.rank} (${esc(L.queue.state || 'open')}): ${esc(String(L.queue.item || '').slice(0, 140))}</span><br>` : '') +
     (L.findings || []).slice(0, 4).map(f => `<span class="muted">⚠ ${esc(String(f.msg || '').slice(0, 120))}</span><br>`).join('') +
     (L.remote_repos ? `<span class="muted">${L.remote_repos} remote-only github repo(s)</span><br>` : '') +
