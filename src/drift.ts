@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { config } from './db.ts'
-import { lastReindex, newestMtimeUnderPath, statsUnderPath } from './indexer.ts'
+import { lastReindex, newestMtimeUnderPath, statsUnderPath, ignoredDirHasNewer } from './indexer.ts'
 
 // dirs the index deliberately skips — atlas counts raw footprint, the
 // index counts knowledge. Presence explains (not proves) index-behind
@@ -80,6 +80,15 @@ function fileDriftVerdict(e: DriftRow, atlasAt: number): DriftVerdict {
   const atlasNewest = e.atlas_newest ? new Date(e.atlas_newest).getTime() : null
   const hasIgnored = hasIgnoreDirs(e.path)
   if (newest && atlasNewest && newest < atlasNewest) {
+    // before crying missing-files: if the tree has ignore-set dirs, prove
+    // whether atlas's newest file lives inside one. thermalio's "missing"
+    // files were .gradle locks under build/ — scope-diff, not deletions.
+    if (hasIgnored && ignoredDirHasNewer(e.path, atlasNewest)) {
+      return {
+        verdict: 'scope-diff',
+        why: `atlas's newest file (${e.atlas_newest}) was found inside an ignore-set dir (Library/build/node_modules/…) — the divergence is scope, not missing files`,
+      }
+    }
     return {
       verdict: 'index-missing-files',
       why: `atlas saw newer content (${e.atlas_newest}) than our newest indexed file — files may have been deleted/moved since the scan` +

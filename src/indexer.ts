@@ -3,7 +3,7 @@
 // unchanged files are skipped without re-reading content.
 
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readdirSync, statSync } from 'node:fs'
 import { opendir, stat, readdir, readFile } from 'node:fs/promises'
 import { join, basename, extname, resolve, sep } from 'node:path'
 import { db, config, estateRoots, ROOT } from './db.ts'
@@ -314,6 +314,7 @@ export async function maybeReindex(minIntervalH = Number(config.reindex_interval
 export interface EntityPath {
   id: string; name: string; path: string | null
   state?: string; lane?: string; maturity?: number; summary?: string; registry_file?: string
+  class?: string | null
   cluster?: string | null; next_gate?: string; repos?: Record<string, string | null>
   atlas_files?: number; atlas_bytes?: number; atlas_newest?: string; atlas_scan?: string
   // delivery-model fields (DRAFT-delivery-and-deps, ratified 2026-12-13):
@@ -362,6 +363,7 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
             deployments: e.deployments ?? undefined,
             deps_external: e.deps_external ?? undefined,
             state: e.state, lane: e.lane, maturity: e.maturity, summary: e.summary,
+            class: e.class ?? null,
             cluster: e.cluster ?? null, next_gate: e.next_gate, repos: e.repos || null,
             registry_file: f,
             atlas_files: at?.files, atlas_bytes: at?.bytes, atlas_newest: at?.newest_utc, atlas_scan: atlasScan,
@@ -509,6 +511,38 @@ export function statsUnderPath(dirPath: string, sinceMs = 0) {
     .replace(/[!%_]/g, (c) => '!' + c) + '%'
   const r = _prefixStats.get(sinceMs, prefix) as any
   return { files: r?.files ?? 0, bytes: r?.bytes ?? 0, newest: r?.newest ?? null, touched_since: r?.touched ?? 0 }
+}
+
+// Sync probe for drift verdicts: does any ignore-set dir contain a file at
+// least as new as thresholdMs? Proves "atlas's newest file lives in
+// Library/build/node_modules" instead of guessing — the difference between
+// index-missing-files (possible deletions) and scope-diff (expected
+// divergence). Early-exits on first hit; budget caps stat calls so a huge
+// Unity Library can't stall the request path.
+export function ignoredDirHasNewer(
+  dirPath: string,
+  thresholdMs: number,
+  dirNames: string[] = ['Library', 'node_modules', '.git', 'Temp', 'Obj', 'Build', 'build', 'Builds', 'Logs'],
+  budget = 40000,
+): boolean {
+  let spent = 0
+  const stack = dirNames
+    .map((d) => join(dirPath, d))
+    .filter((p) => { try { return statSync(p).isDirectory() } catch { return false } })
+  while (stack.length) {
+    const dir = stack.pop()!
+    let ents
+    try { ents = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    for (const e of ents) {
+      if (++spent > budget) return false
+      if (e.isSymbolicLink()) continue
+      const p = join(dir, e.name)
+      if (e.isDirectory()) { stack.push(p); continue }
+      if (!e.isFile()) continue
+      try { if (statSync(p).mtimeMs >= thresholdMs) return true } catch { /* vanished mid-walk */ }
+    }
+  }
+  return false
 }
 
 const _prefixNewest = db.prepare(`

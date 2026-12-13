@@ -253,7 +253,7 @@ const server = createServer(async (req: any, res: any) => {
             ? driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
             : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
-            id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity,
+            id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity, class: e.class ?? null,
             cluster: e.cluster ?? null, next_gate: e.next_gate ?? null, repos: e.repos || null,
             delivery: e.delivery ?? null, remote_declared: !!e.remote_declared,
             remote_sync: rs ? { status: rs.status, repo: rs.repo, checked_at: rs.checked_at, repos: rs.repos } : null,

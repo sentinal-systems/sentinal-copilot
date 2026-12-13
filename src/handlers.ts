@@ -323,7 +323,7 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
   const atlasAt = new Date(a.generated_utc).getTime()
   const atlasAgeH = Math.round((Date.now() - atlasAt) / 3600000)
   const q = String(args.entity || '').toLowerCase()
-  const { statsUnderPath, newestFilesUnderPath } = await import('./indexer.ts')
+  const { statsUnderPath, newestFilesUnderPath, ignoredDirHasNewer } = await import('./indexer.ts')
   const { remoteSyncRollup } = await import('./remotesync.ts')
   const remoteMap = remoteSyncRollup()
   let rows = await Promise.all(ents
@@ -394,7 +394,7 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
             verdict = 'index-stale'
             why = `index last ran ${new Date(indexAt).toISOString()} — before the atlas scan; files added since aren't indexed yet. Run POST /estate/reindex`
             ev.index_last_run = new Date(indexAt).toISOString()
-          } else if (newest && atlasNewest && newest < atlasNewest) {
+          } else if (newest && atlasNewest && newest < atlasNewest && !(hasIgnored && ignoredDirHasNewer(e.path, atlasNewest))) {
             verdict = 'index-missing-files'
             why = `atlas saw newer content (${at.newest_utc}) than our newest indexed file — files may have been deleted/moved since the scan` +
               (hasIgnored ? ' — NOTE: tree contains ignore-set dirs; the atlas-newest file may live in one (e.g. build/ caches)' : '')
