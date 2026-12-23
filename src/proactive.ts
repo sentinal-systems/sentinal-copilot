@@ -78,6 +78,51 @@ async function collect(): Promise<Finding[]> {
     }
   }
 
+  // 0.5 hardware telemetry — the machine narrates its own pressure.
+  // source: sentinal-ops/telemetry/latest.json (written by the hw monitor
+  // agent on each node). SECURITY BOUNDARY: this data is admin-scope only —
+  // process lists, utilisation and idle patterns are operational intelligence
+  // (they reveal what runs, when the machine is busy, when the operator is
+  // home). never rendered on public surfaces, never mirrored ungated.
+  // s9.6 maturity: single samples lie — findings need sustained evidence.
+  try {
+    const { readFile } = await import('node:fs/promises')
+    const { resolve, dirname } = await import('node:path')
+    const { fileURLToPath } = await import('node:url')
+    const copilotRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+    const raw = await readFile(resolve(copilotRoot, '..', 'sentinal-ops', 'telemetry', 'latest.json'), 'utf8')
+    const hw = JSON.parse(raw)
+    const ageS = (Date.now() - (hw._ts_ms ?? 0)) / 1000
+    if (hw._ts_ms && ageS < 300) {
+      const cores: number[] = hw.lhm?.core_loads ?? hw.cores ?? []
+      const hotCores = cores.filter((c: number) => c > 90).length
+      if ((hw.ram_pct ?? 0) > 90) {
+        out.push({
+          kind: 'hw-ram-crit',
+          signature: 'hw:ram-crit',
+          summary: `ram at ${hw.ram_pct}% (${(hw.ram_used ?? 0).toFixed(1)}/${(hw.ram_total ?? 0).toFixed(1)}gb) — machine-critical territory, lockup risk. top offender: ${hw.top_procs?.[0]?.name ?? 'unknown'}`,
+          detail: { ram_pct: hw.ram_pct, top: (hw.top_procs ?? []).slice(0, 3) },
+        })
+      }
+      if ((hw.lhm?.cpu_max ?? 0) > 85) {
+        out.push({
+          kind: 'hw-thermal',
+          signature: 'hw:thermal',
+          summary: `cpu core max ${hw.lhm.cpu_max}C (avg ${hw.lhm.cpu_avg}C, ${hw.lhm.cpu_w}W) — thermal throttle territory on the stock block`,
+          detail: { lhm: hw.lhm },
+        })
+      }
+      if ((hw.disk_c_free ?? 999) < 20) {
+        out.push({
+          kind: 'hw-disk-low',
+          signature: 'hw:disk-c-low',
+          summary: `C: down to ${(hw.disk_c_free ?? 0).toFixed(0)}gb free — the working drive is not the archive, migration or cleanup owed`,
+          detail: { disk_c_free: hw.disk_c_free },
+        })
+      }
+    }
+  } catch { /* telemetry absent or unparseable — no finding, no noise */ }
+
   // 1. estate drift — non-match verdicts are the interesting ones
   try {
     const d: any = await estateDrift({ limit: 122 })
