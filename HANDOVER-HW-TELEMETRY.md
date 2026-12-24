@@ -2,7 +2,7 @@
 
 ## What this is
 
-The estate hardware monitor (dash.py, born in the cesium-eval lane) now feeds
+The estate hardware monitor now feeds
 copilot's proactive loop. The machine narrates its own pressure into the same
 cognition layer as everything else: findings surface in the proactive feed,
 the journal carries the history, dispatch can reason about machine state.
@@ -20,8 +20,10 @@ the journal carries the history, dispatch can reason about machine state.
 
 ## What's actually wired
 
-1. **dash.py** (cesium-eval/tools/dash.py, banked copy in XRFlightSim
-   globe/tools/) — publishes `sentinal-ops/telemetry/latest.json` every 2s +
+1. **hw_agent.py** (CANONICAL: sentinal-ops/telemetry/hw_agent.py — run via
+   hw_watchdog.py, which hot-reloads the agent on any file change. updates
+   flow through git pulls, zero manual sync, no split-level work. the
+   cesium-eval copy is retired legacy) — publishes `sentinal-ops/telemetry/latest.json` every 2s +
    decimated jsonl shards + threshold events. `_ts_ms` is the freshness stamp.
 2. **copilot proactive.ts** — the `0.5 hardware telemetry` check in collect():
    reads latest.json, ignores data older than 5min, emits findings:
@@ -40,8 +42,9 @@ the journal carries the history, dispatch can reason about machine state.
 1. install LibreHardwareMonitor NIGHTLY (not release) + pawnio driver setup
    - lhm must run elevated, enable Options -> Web Server -> Run (port 8085)
    - autostart it (scheduled task, admin) — the one manual step owing
-2. run dash.py anywhere (stdlib+psutil python) — it writes to
-   sentinal-ops/telemetry/ via whatever path mapping the node uses
+2. run hw_watchdog.py (stdlib+psutil python) — it supervises and
+   hot-reloads hw_agent.py. ONE scheduled task pointing at the watchdog
+   means the node self-updates on every git pull forever
 3. copilot picks it up on the next proactive run — no copilot config needed
 ```
 
