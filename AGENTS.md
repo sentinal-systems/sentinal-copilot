@@ -3,7 +3,7 @@
 ## Shared work journal (sentinal-ops/journal/)
 
 The estate's shared cognition layer. Contract: `../sentinal-ops/journal/SCHEMA.md`.
-Canon law: `~/Desktop/Sentinal-Doctrine/AGENT-CHARTER.md` ("leave a breadcrumb,
+Canon law: `~/CascadeProjects/Sentinal-Doctrine/AGENT-CHARTER.md` ("leave a breadcrumb,
 not a transcript").
 
 - **End every work session with ONE `handoff` entry** — composed summary of
