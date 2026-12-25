@@ -23,6 +23,7 @@ export function hasIgnoreDirs(dirPath: string): boolean {
 export interface DriftRow {
   id: string
   path: string
+  span?: string
   indexed_files: number
   atlas_files: number | null
   atlas_newest?: string | null
@@ -55,6 +56,9 @@ export function driftVerdict(e: DriftRow, atlasAt: number): DriftVerdict {
 }
 
 function fileDriftVerdict(e: DriftRow, atlasAt: number): DriftVerdict {
+  if ((e as any).span === 'umbrella') {
+    return { verdict: 'umbrella-churn', why: 'spans a container root - perpetual churn makes drift comparison meaningless. informational only' }
+  }
   const indexed = e.indexed_files
   const af = e.atlas_files
   if (af == null) {

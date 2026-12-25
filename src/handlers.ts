@@ -323,7 +323,7 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
   const atlasAt = new Date(a.generated_utc).getTime()
   const atlasAgeH = Math.round((Date.now() - atlasAt) / 3600000)
   const q = String(args.entity || '').toLowerCase()
-  const { statsUnderPath, newestFilesUnderPath, ignoredDirHasNewer } = await import('./indexer.ts')
+  const { statsUnderPath, newestFilesUnderPath, ignoredDirHasNewer, hasIgnoredDirDepth2 } = await import('./indexer.ts')
   const { remoteSyncRollup } = await import('./remotesync.ts')
   const remoteMap = remoteSyncRollup()
   let rows = await Promise.all(ents
@@ -337,6 +337,18 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
           indexed_files: 0, atlas_files: null, drift_pct: null, index_newest: null,
           verdict: 'remote-declared',
           why: 'deployments declared, no local home — coverage is remote',
+        }
+      }
+      if (e.span === 'umbrella') {
+        // umbrella entities span container roots, not project trees: the
+        // estate never stops writing beneath them (telemetry, journals,
+        // scan snapshots), so index-vs-atlas comparison is structurally
+        // meaningless. informational only, never alert-worthy.
+        return {
+          id: e.id, name: e.name, state: e.state, delivery: e.delivery ?? null,
+          indexed_files: filesUnderPath(e.path), atlas_files: null, drift_pct: null, index_newest: null,
+          verdict: 'umbrella-churn',
+          why: 'spans a container root - perpetual write churn makes drift comparison meaningless. informational only',
         }
       }
       const indexed = filesUnderPath(e.path)
@@ -382,7 +394,7 @@ export async function estateDrift(args: { entity?: string; limit?: number }) {
           // footprint, index counts knowledge. Honest wording: "consistent
           // with", not "proven" — we don't recount the ignored trees here.
           const ignoreCandidates = ['Library', 'node_modules', '.git', 'Temp', 'Obj', 'Build', 'build', 'Builds', 'Logs']
-          const hasIgnored = ignoreCandidates.some((d) => existsSync(join(e.path, d)))
+          const hasIgnored = hasIgnoredDirDepth2(e.path, ignoreCandidates)
           if (symlinks.length) {
             verdict = 'atlas-overcount'
             why = `atlas counted ${symlinks.length} symlinked dir(s) we correctly skip (e.g. ${symlinks[0]}) — its walker follows links, ours doesn't`

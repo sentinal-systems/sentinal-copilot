@@ -199,7 +199,7 @@ const server = createServer(async (req: any, res: any) => {
           const indexed = e.path ? filesUnderPath(e.path) : 0
           const rs = remoteMap.get(e.id)
           const v = e.path
-            ? driftVerdict({ id: e.id, path: e.path, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
+            ? driftVerdict({ id: e.id, path: e.path, span: e.span, indexed_files: indexed, atlas_files: e.atlas_files ?? null, atlas_newest: e.atlas_newest ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
             : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
             id: e.id, name: e.name, path: e.path,
@@ -256,7 +256,7 @@ const server = createServer(async (req: any, res: any) => {
           const idx = e.path ? filesUnderPath(e.path) : 0
           const rs = remoteMap.get(e.id)
           const v = e.path
-            ? driftVerdict({ id: e.id, path: e.path, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
+            ? driftVerdict({ id: e.id, path: e.path, span: e.span, indexed_files: idx, atlas_files: af, atlas_newest: at?.newest_utc ?? null, remote_status: rs?.status, remote_repo: rs?.repo }, atlasAt)
             : { verdict: 'remote-declared', why: 'deployments declared, no local home — coverage is remote' }
           return {
             id: e.id, name: e.name, state: e.state, lane: e.lane, maturity: e.maturity, class: e.class ?? null,

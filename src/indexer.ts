@@ -320,7 +320,7 @@ export interface EntityPath {
   // delivery-model fields (DRAFT-delivery-and-deps, ratified 2026-12-13):
   // remote_declared = deployments[] but no local_path — coverage is remote,
   // not missing. delivery/deps_external are descriptors, never gates.
-  delivery?: string | null; remote_declared?: boolean
+  delivery?: string | null; remote_declared?: boolean; span?: string
   deployments?: { kind?: string; ref?: string; evidence?: string }[]
   deps_external?: { name?: string; required?: boolean; rail?: string; degrades?: string }[]
 }
@@ -359,6 +359,7 @@ export async function loadEntityPaths(): Promise<EntityPath[]> {
             id: e.id, name: e.name || e.id,
             path: e.local_path ? String(e.local_path).replace(/\//g, '\\').replace(/[\\/]+$/, '') : null,
             remote_declared: remoteDeclared || undefined,
+            span: e.span ?? undefined,
             delivery: e.delivery ?? null,
             deployments: e.deployments ?? undefined,
             deps_external: e.deps_external ?? undefined,
@@ -519,6 +520,24 @@ export function statsUnderPath(dirPath: string, sinceMs = 0) {
 // index-missing-files (possible deletions) and scope-diff (expected
 // divergence). Early-exits on first hit; budget caps stat calls so a huge
 // Unity Library can't stall the request path.
+export function hasIgnoredDirDepth2(
+  dirPath: string,
+  dirNames: string[] = ['Library', 'node_modules', '.git', 'Temp', 'Obj', 'Build', 'build', 'Builds', 'Logs'],
+): boolean {
+  for (const d of dirNames) {
+    try { if (statSync(join(dirPath, d)).isDirectory()) return true } catch { /* absent */ }
+  }
+  try {
+    for (const sub of readdirSync(dirPath, { withFileTypes: true })) {
+      if (!sub.isDirectory()) continue
+      for (const d of dirNames) {
+        try { if (statSync(join(dirPath, sub.name, d)).isDirectory()) return true } catch { /* absent */ }
+      }
+    }
+  } catch { /* root unreadable */ }
+  return false
+}
+
 export function ignoredDirHasNewer(
   dirPath: string,
   thresholdMs: number,
@@ -526,8 +545,17 @@ export function ignoredDirHasNewer(
   budget = 40000,
 ): boolean {
   let spent = 0
-  const stack = dirNames
-    .map((d) => join(dirPath, d))
+  // seed top-level matches AND one level deep - native/build, extern/node_modules
+  // style nested caches are the same regenerable class, and a shallow seed
+  // misclassified their churn as index-missing-files (xr-screen-viewer catch)
+  const seeds = dirNames.map((d) => join(dirPath, d))
+  try {
+    for (const sub of readdirSync(dirPath, { withFileTypes: true })) {
+      if (!sub.isDirectory()) continue
+      for (const d of dirNames) seeds.push(join(dirPath, sub.name, d))
+    }
+  } catch { /* root unreadable - shallow seeds only */ }
+  const stack = seeds
     .filter((p) => { try { return statSync(p).isDirectory() } catch { return false } })
   while (stack.length) {
     const dir = stack.pop()!
