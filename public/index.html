@@ -345,10 +345,22 @@ function tmBorderColor(t) {
   if (d == null) return '#3a4a6a'
   return Math.abs(d) <= 3 ? '#3d9970' : d > 0 ? TM_FLAGGED_AHEAD : TM_FLAGGED_BEHIND
 }
-let tmFlagSummary = ''
+// divergence banner honesty: alert-worthy verdicts (real drift, red)
+// are a separate class from EXPECTED divergence (scope-diff: the index
+// deliberately counts narrower than the atlas). mixing them made a
+// clean board unattainable by construction - 29 permanent-by-design
+// scope-diffs read as dirt. split them; a clean board means zero
+// alert-worthy, with expected divergence visible but dim.
+let tmFlagSummary = null   // alert-worthy verdicts; null = no data yet
+let tmExpectedSummary = ''
 function tmDefaultText() {
-  return TM_DEFAULT + (tmFlagSummary
-    ? `<br><span style="color:#d84f5f">diverged: ${tmFlagSummary}</span>` : '')
+  if (tmFlagSummary === null) return TM_DEFAULT
+  const alertLine = tmFlagSummary
+    ? `<br><span style="color:#d84f5f">diverged: ${tmFlagSummary}</span>`
+    : '<br><span style="color:#3d9970">board clean — zero alert-worthy divergence</span>'
+  const expectLine = tmExpectedSummary
+    ? `<br><span style="color:#6e7686">expected: ${tmExpectedSummary}</span>` : ''
+  return TM_DEFAULT + alertLine + expectLine
 }
 const fmtK = (n) => n==null ? '—' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n)
 const fmtB = (n) => n==null ? '' : n>=1e9 ? (n/1e9).toFixed(1)+'GB' : n>=1e6 ? (n/1e6).toFixed(1)+'MB' : n>=1e3 ? (n/1e3).toFixed(0)+'KB' : n+'B'
@@ -397,10 +409,13 @@ async function tmLoadLevel() {
       // the alert-worthy subset; scope-diff is expected divergence.
       const vc = {}
       tmItems.forEach(t => { if (t.verdict && t.verdict !== 'match') vc[t.verdict] = (vc[t.verdict] || 0) + 1 })
-      const flagged = ['index-stale','index-missing-files','atlas-overcount','atlas-stale','atlas-undercount','no-atlas-data']
-        .reduce((n, k) => n + (vc[k] || 0), 0)
-      tmFlagSummary = Object.entries(vc).map(([k, n]) => `${n} ${k}`).join(' · ') +
-        (flagged ? ` — ${flagged} flagged` : ' — none flagged')
+      const ALERT = ['index-stale','index-missing-files','atlas-overcount','atlas-stale','atlas-undercount','no-atlas-data','remote-behind','remote-ahead']
+      const alertParts = [], expectedParts = []
+      for (const [k, n] of Object.entries(vc)) {
+        (ALERT.includes(k) ? alertParts : expectedParts).push(`${n} ${k}`)
+      }
+      tmFlagSummary = alertParts.join(' · ')
+      tmExpectedSummary = expectedParts.join(' · ')
     } else {
       const cur = tmStack[tmStack.length-1]
       const r = await fetch('/estate/tree?path=' + encodeURIComponent(cur.path)).then(j)
